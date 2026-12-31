@@ -97,21 +97,26 @@ def _read_page(page, number):
 
 
 def _pieces(text, turn, box):
+    # A page has thousands of characters, so the position is only asked for where a word begins and ends.
     unicode_at = raw.FPDFText_GetUnicode
-    box_at = raw.FPDFText_GetLooseCharBox
-    origin_at = raw.FPDFText_GetCharOrigin
     object_at = raw.FPDFText_GetTextObject
+    handle = text.raw
     area = raw.FS_RECTF()
     x, y = ctypes.c_double(), ctypes.c_double()
-    area_reference, x_reference, y_reference = ctypes.byref(area), ctypes.byref(x), ctypes.byref(y)
+
+    def position(index):
+        raw.FPDFText_GetLooseCharBox(handle, index, area)
+        raw.FPDFText_GetCharOrigin(handle, index, x, y)
+        return _upright(area, x.value, y.value, turn, box)
 
     pieces = []
     piece = None
     style = None
-    last_object = None
+    address = last_object = None
+    word_end = None  # index of the last character, if its right edge isn't in piece.x1 yet
     space = line_break = False
     for index in range(text.count_chars()):
-        code = unicode_at(text, index)
+        code = unicode_at(handle, index)
         if code in (0x20, 0xA0, 0x09):
             space = True
             continue
@@ -120,20 +125,26 @@ def _pieces(text, turn, box):
             continue
         char = "-" if code in SOFT_BREAKS else chr(code)
 
-        pointer = object_at(text, index)
+        pointer = object_at(handle, index)
         address = ctypes.cast(pointer, ctypes.c_void_p).value
         if address != last_object or style is None:
             style = _style(text, index, pointer, turn)
-            last_object = address
+        elif word_end is not None and not space and not line_break:
+            piece.chars.append(char)
+            piece.styles.append(style)
+            word_end = index
+            continue
+        last_object = address
         if not style.upright:
             continue
 
-        box_at(text, index, area_reference)
-        origin_at(text, index, x_reference, y_reference)
-        left, right, baseline = _upright(area, x.value, y.value, turn, box)
+        if word_end is not None:
+            piece.x1 = max(piece.x1, position(word_end)[1])
+        left, right, baseline = position(index)
         if piece and _continues(piece, style, left, baseline):
             drawn_twice = address != piece.text_object and char == piece.chars[-1]
             if drawn_twice and left < piece.x1 - 0.5 * style.size:
+                word_end = None
                 continue
             piece.text_object = address
             if space or (line_break and left > piece.x1 + 0.1 * style.size):
@@ -145,7 +156,10 @@ def _pieces(text, turn, box):
         else:
             piece = Piece([char], [style], left, right, baseline, address)
             pieces.append(piece)
+        word_end = index
         space = line_break = False
+    if word_end is not None:
+        piece.x1 = max(piece.x1, position(word_end)[1])
     return pieces
 
 
@@ -217,9 +231,11 @@ def _line(piece, page):
         weights[key] = weights.get(key, 0) + 1
         bold += style.bold
     size, font = max(weights, key=weights.get)
+    # PDFium gives letters outside the basic plane, such as mathematical ones, as two halves.
+    text = "".join(piece.chars).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     return Line(
         page=page,
-        text="".join(piece.chars),
+        text=text,
         size=size,
         bold=bold > 0.8 * len(piece.styles),
         font=font,

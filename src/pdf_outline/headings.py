@@ -83,12 +83,10 @@ def outline_of(pages):
     title = " ".join(block.text for block in title_blocks)
     if len(pages) > 2:
         candidates = _without_cover_text(candidates, blocks, body)
-    candidates = [block for block in candidates if block.text != title]
+    accepted = {id(block) for block in [*candidates, *_numbered_in_text_style(blocks, body)]}
+    candidates = [block for block in blocks if id(block) in accepted and block.text != title]
     candidates = _without_repetitions(candidates)
     candidates = _without_glossary_terms(candidates)
-    plain = {id(block) for block in _numbered_in_text_style(blocks, body)}
-    accepted = plain | {id(block) for block in candidates}
-    candidates = [block for block in blocks if id(block) in accepted]
     headings = [
         {"level": f"H{level}", "text": block.text, "page": block.first.page}
         for block, level in _with_levels(candidates, body, len(pages))

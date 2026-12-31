@@ -14,6 +14,7 @@ import re
 import sys
 import urllib.request
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -73,8 +74,6 @@ REAL = {
             "https://arxiv.org/pdf/1512.03385v1",
             "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
         ),
-    },
-    "held-out": {
         "NIST SP 800-63-4": (
             "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63-4.pdf",
             "2f5b107de218a0fc3fe7f7e91b2ece5babb001eda5745b7c568a3cc876002f2d",
@@ -94,6 +93,40 @@ REAL = {
         "ACL 2020.acl-main.703": (
             "https://aclanthology.org/2020.acl-main.703.pdf",
             "3562c723fe7bebb8b362533122b3ca5c065037c8e8d67460654cf3740652bb59",
+        ),
+    },
+    "held-out": {
+        "NIST SP 800-171r3": (
+            "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-171r3.pdf",
+            "3e4631df8b5d61f40a6e542b52779ef30ddbbfff31e09214fa94ad6e6f5e6d08",
+        ),
+        "NIST AI 100-2e2025": (
+            "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-2e2025.pdf",
+            "4811fb6ad73f9c9121843ab77e029b5adc6f2c86d33c2fc5b2099ef133847646",
+        ),
+        "NIST FIPS 204": (
+            "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf",
+            "57239b9f84c03227eda3ca0991204dc7764c79af9ce2e6824eda774918d46b6b",
+        ),
+        "RFC 9110": (
+            "https://www.rfc-editor.org/rfc/rfc9110.pdf",
+            "60b30efa1048900833d1758440247fe8ac85a3134f2327388dcb24e07d814c89",
+        ),
+        "RFC 9293": (
+            "https://www.rfc-editor.org/rfc/rfc9293.pdf",
+            "8a941db70b484c13f684c0814292a844305fb8355ac54538d397dbf0db0c7ffa",
+        ),
+        "arXiv 2108.07258v3": (
+            "https://arxiv.org/pdf/2108.07258v3",
+            "05e867e3c710a3b0c0e13eb372d013c3511f2ee114bace5ca5c402d6341e92dd",
+        ),
+        "arXiv 2204.02311v5": (
+            "https://arxiv.org/pdf/2204.02311v5",
+            "1e88f1f3027cd1abecb1713c1c08a89137c7730582549ec7ca78ca329f3f975d",
+        ),
+        "arXiv 2212.08073v1": (
+            "https://arxiv.org/pdf/2212.08073v1",
+            "9a456a07ad346e3372f9867d346f69f5b0f68b4c65f060aca0b8a13fa9d98e83",
         ),
     },
 }
@@ -131,8 +164,9 @@ def bookmarks(path):
     entries = []
     for mark in document.get_toc():
         target = mark.get_dest()
-        if target:
-            entries.append([mark.level, " ".join(mark.get_title().split()), target.get_index() + 1])
+        page = target.get_index() if target else None
+        if page is not None:
+            entries.append([mark.level, " ".join(mark.get_title().split()), page + 1])
     for index, (level, _, page) in enumerate(entries[:3]):
         end = next((i for i, entry in enumerate(entries[index + 1:], index + 1) if entry[0] <= level), len(entries))
         if end - index > 0.8 * len(entries) or (index == 0 and page == 1 and entries[1][2] > 1):
@@ -178,8 +212,9 @@ def main():
     total = {level: Counter() for level in LEVELS}
     titles = Counter()
     print(f"{'document':28}{'expected':>9}{'found':>7}{'extra':>7}{'level right':>13}  title")
-    for name, source, expected, title in documents:
-        document = extract_outline(source)
+    with ProcessPoolExecutor(4) as pool:
+        outlines = list(pool.map(extract_outline, [source for _, source, _, _ in documents]))
+    for (name, _, expected, title), document in zip(documents, outlines):
         found = document.headings
         if options.real:
             # Many authors bookmark only the upper levels. What is deeper can't be judged.

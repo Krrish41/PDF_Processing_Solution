@@ -5,6 +5,7 @@ import sample_documents
 from reportlab.pdfgen.canvas import Canvas
 
 from pdf_outline import PdfError, extract_outline
+from pdf_outline.reader import read_pages
 
 TEXT = "The survey team visited eleven villages along the river between March and June, and"
 
@@ -120,6 +121,14 @@ def test_label_that_repeats_all_the_time_is_no_heading():
     assert outline(draw([[], [(60, 60, "Times-Bold", 14, "Examples"), *rows]])) == [("H1", 2, "Examples")]
 
 
+def test_contents_without_page_numbers_is_left_out():
+    names = [f"{chapter}.{section} Pump {chapter}{section}" for chapter in (1, 2, 3) for section in (1, 2)]
+    contents = [(60, 90 + 26 * i, "Times-Roman", 10, name) for i, name in enumerate(names)]
+    text = [row for i, name in enumerate(names) for row in ((60, 60 + 110 * i, "Times-Bold", 14, name), *paragraph(80 + 110 * i))]
+
+    assert outline(draw([contents, text])) == [("H2", 2, name) for name in names]
+
+
 def test_heading_over_two_lines_is_joined():
     pages = [[], [
         (60, 90, "Helvetica-Bold", 16, "Migrating the Old Town to the New"),
@@ -162,9 +171,14 @@ def test_text_drawn_twice_is_read_once():
     assert outline(draw([[], [*shadow, *paragraph(120)]])) == [("H1", 2, "Leaks")]
 
 
-def test_ligature_keeps_both_letters():
+@pytest.mark.parametrize(
+    ("unicode", "text"),
+    [(b"00660066", "Differences"), (b"D835DCA9", "Di𝒩erences")],
+    ids=["ligature", "letter outside the basic plane"],
+)
+def test_one_glyph_with_two_code_units(unicode, text):
     stream = b"BT /F1 20 Tf 60 700 Td (Di\x01erences) Tj ET"
-    cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <00660066> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange"
+    cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <%s> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange" % unicode
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -176,6 +190,4 @@ def test_ligature_keeps_both_letters():
     pdf = b"%PDF-1.7\n" + b"".join(b"%d 0 obj %s endobj\n" % (i, item) for i, item in enumerate(objects, 1))
     pdf += b"trailer << /Root 1 0 R /Size 7 >>\n%%EOF\n"
 
-    from pdf_outline.reader import read_pages
-
-    assert [line.text for page in read_pages(pdf) for line in page.lines] == ["Differences"]
+    assert [line.text for page in read_pages(pdf) for line in page.lines] == [text]
