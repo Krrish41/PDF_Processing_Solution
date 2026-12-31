@@ -80,6 +80,18 @@ def test_sample_gives_the_same_outline_as_the_command_line(page):
     assert page.locator("#outline li").count() == len(outline["outline"])
 
 
+def test_first_file_waits_for_the_reader_and_says_so(page):
+    address, held = page.url, []
+    page.goto("about:blank")
+    page.route("**/engine/python_stdlib.zip", held.append)
+    page.goto(address + "#two-columns")
+    page.wait_for_selector("text=Loading the PDF reader, about 9 MB")
+    while not held:
+        page.wait_for_timeout(50)
+    held[0].continue_()
+    page.wait_for_selector(".mark")
+
+
 def test_own_pdf_is_read_and_copied(page):
     content, expected = sample_documents.numbered_report(12)
     choose(page, "report.pdf", content)
@@ -131,7 +143,7 @@ def test_reading_can_be_cancelled(page):
     page.click("#cancel")
     page.wait_for_selector("#start:not([hidden])")
     choose(page, "short.pdf", sample_documents.numbered_report(4)[0])
-    page.wait_for_selector("text=short.pdf")
+    page.wait_for_selector("#file-name:text('short.pdf')")
     page.wait_for_selector(".mark")
 
 
@@ -142,5 +154,8 @@ def test_phone_shows_everything_without_scrolling_sideways(page, address_part):
     if address_part:
         page.wait_for_selector("#reading", state="hidden")
     assert page.evaluate("document.documentElement.scrollWidth") == 360
+    low = page.evaluate("""[...document.querySelectorAll('button, .main, .bar a, .samples a, .back')]
+        .filter(e => e.offsetHeight && e.offsetHeight < 44).map(e => e.textContent)""")
+    assert low == []
     smallest = page.evaluate("Math.min(...[...document.querySelectorAll('body *')].map(e => parseFloat(getComputedStyle(e).fontSize)))")
     assert smallest >= 14

@@ -127,11 +127,11 @@ def _without_furniture(pages, body):
     A number that grows with the page counts as the same text, unless the line is larger than the text.
     """
 
-    def key(line):
-        text = line.text
+    def keys(line):
+        place = round(line.size), round(line.baseline / 6)
+        yield line.text, *place
         if line.size <= 1.07 * body.size:
-            text = re.sub(r"\d+", lambda number: f"#{int(number[0]) - line.page}", text)
-        return text, round(line.size), round(line.baseline / 6)
+            yield re.sub(r"\d+", lambda number: f"#{int(number[0]) - line.page}", line.text), *place
 
     def at_edge(line, page):
         return not 0.12 * page.height < line.baseline < 0.88 * page.height
@@ -140,9 +140,10 @@ def _without_furniture(pages, body):
     for page in pages:
         for line in page.lines:
             if at_edge(line, page):
-                seen[key(line)].add(page.number)
+                for key in keys(line):
+                    seen[key].add(page.number)
     return [
-        [line for line in page.lines if not (at_edge(line, page) and len(seen[key(line)]) >= 3)]
+        [line for line in page.lines if not (at_edge(line, page) and any(len(seen[key]) >= 3 for key in keys(line)))]
         for page in pages
     ]
 

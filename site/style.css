@@ -15,7 +15,6 @@
   --color-action-hover: #083c79;
   --color-marker: #ffe04a;
   --color-problem: #9c1f14;
-  --size-small: 0.9375rem;
   --size-text: 1.125rem;
   --size-section: 1.5rem;
   --size-title: clamp(2rem, 1.3rem + 2.6vw, 3.25rem);
@@ -51,8 +50,9 @@ h1:focus { outline: none; }
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding: 0.75rem var(--side);
+  padding: 0.25rem var(--side);
 }
+.bar a, .samples a, .back { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .bar .name { color: inherit; font-weight: 650; text-decoration: none; }
 footer.bar { border-top: 1px solid var(--color-line); color: var(--color-quiet); }
 
@@ -96,7 +96,7 @@ button:disabled:hover { background: var(--color-paper); }
 .drop[data-over] { border-color: var(--color-action); background: #e9f0f8; }
 .unseen { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .unseen:focus-visible + .main { outline: 3px solid var(--color-action); outline-offset: 2px; }
-.samples li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; padding: 0.4rem 0; border-bottom: 1px solid var(--color-line); }
+.samples li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; border-bottom: 1px solid var(--color-line); }
 .samples span { color: var(--color-quiet); }
 .problem { color: var(--color-problem); font-weight: 600; overflow-wrap: anywhere; }
 .password { display: grid; gap: 0.5rem; }
@@ -133,13 +133,10 @@ progress { width: min(32rem, 100%); height: 0.75rem; accent-color: var(--color-a
 .document-title { margin-bottom: 0.75rem; font-size: var(--size-section); font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; }
 .outline button {
   width: 100%;
-  min-height: 2.25rem;
   justify-content: space-between;
-  align-items: baseline;
   gap: 1.5rem;
   padding: 0.3rem 0.5rem;
   border: 0;
-  border-radius: 4px;
   background: none;
   color: inherit;
   font-weight: 400;
@@ -162,7 +159,7 @@ progress { width: min(32rem, 100%); height: 0.75rem; accent-color: var(--color-a
 canvas { display: block; width: 100%; background: var(--color-paper); box-shadow: 0 2px 10px rgb(27 33 39 / 0.2); }
 .mark { position: absolute; border-radius: 2px; background: var(--color-marker); mix-blend-mode: multiply; }
 .mark[data-selected] { outline: 2px solid var(--color-ink); outline-offset: 2px; }
-.back { display: inline-block; margin-top: 1rem; }
+.back { margin-top: 0.5rem; }
 
 @media (min-width: 900px) {
   .start { grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); }

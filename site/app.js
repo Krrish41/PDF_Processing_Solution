@@ -15,7 +15,7 @@ const PROBLEMS = {
 const element = (id) => document.getElementById(id);
 const views = ["start", "reading", "result"];
 
-let worker, waiting, nextId, engineFailure;
+let worker, waiting, nextId, engineReady, engineFailure;
 let current = null; // the open document: name, bytes, answer, selected heading, page
 let locked = null; // name and bytes of a PDF that waits for its password
 
@@ -23,6 +23,7 @@ function startEngine() {
   worker?.terminate();
   waiting = new Map();
   nextId = 1;
+  engineReady = false;
   engineFailure = null;
   worker = new Worker("worker.js", { type: "module" });
   worker.onmessage = ({ data }) => {
@@ -30,6 +31,10 @@ function startEngine() {
     if (data.type === "answer") {
       waiting.get(data.id)?.resolve(data.answer);
       waiting.delete(data.id);
+    }
+    if (data.type === "ready") {
+      engineReady = true;
+      if (current?.bytes && !current.answer) showReading(`Reading ${current.name}`);
     }
     if (data.type === "failed") stopWaiting(data.text);
   };
@@ -89,7 +94,7 @@ function askForPassword(name, bytes, wrong) {
 async function read(name, bytes, password = "") {
   const job = { name, bytes };
   current = job;
-  showReading(`Reading ${name}`);
+  showReading(engineReady ? `Reading ${name}` : "Loading the PDF reader, about 9 MB");
   const answer = await ask({ type: "read", bytes, password }, (done, all) => {
     if (current === job) showReading(`Reading ${name}, page ${done} of ${all}`, done, all);
   });

@@ -90,6 +90,18 @@ def test_recipe_names_above_a_label_in_the_same_style_are_found():
     assert [text for _, _, text in outline(draw(pages))] == names
 
 
+def test_page_header_with_a_number_is_not_part_of_the_text():
+    pages = [
+        [(60, 40, "Helvetica", 9, "Report 800-207"), *paragraph(90, 12), (300, 770, "Helvetica", 9, str(number))]
+        for number in range(1, 5)
+    ]
+
+    [section] = extract_outline(draw(pages)).sections
+
+    assert "800-207" not in section["text"]
+    assert not any(line.isdigit() for line in section["text"].splitlines())
+
+
 def test_captions_of_tables_are_no_headings():
     captions = ["Table 1: Wells by district", "TABLE D-1: INPUTS", "Figure B.2 Map of the wells"]
     pages = [
