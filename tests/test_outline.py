@@ -1,0 +1,181 @@
+import io
+
+import pytest
+import sample_documents
+from reportlab.pdfgen.canvas import Canvas
+
+from pdf_outline import PdfError, extract_outline
+
+TEXT = "The survey team visited eleven villages along the river between March and June, and"
+
+
+def draw(pages, rotate=0):
+    """A PDF from rows of (x, distance from the top, font, size, text)."""
+    target = io.BytesIO()
+    canvas = Canvas(target, pagesize=(600, 800))
+    for rows in pages:
+        if rotate:
+            canvas.setPageRotation(rotate)
+            canvas.translate(600, 0)
+            canvas.rotate(90)
+        height = 600 if rotate else 800
+        for x, top, font, size, text in rows:
+            canvas.setFont(font, size)
+            canvas.drawString(x, height - top, text)
+        canvas.showPage()
+    canvas.save()
+    return target.getvalue()
+
+
+def paragraph(top, lines=5, size=10, font="Times-Roman"):
+    return [(60, top + 13 * i, font, size, TEXT) for i in range(lines)]
+
+
+def outline(pdf):
+    return [(h["level"], h["page"], h["text"]) for h in extract_outline(pdf).headings]
+
+
+@pytest.mark.parametrize("kind", sample_documents.KINDS)
+def test_outline_of_generated_document(kind):
+    content, expected = sample_documents.KINDS[kind](6)
+
+    document = extract_outline(content)
+
+    assert document.as_json() == expected
+
+
+def test_scanned_pages_are_reported():
+    content, _ = sample_documents.scanned(3)
+
+    assert extract_outline(content).pages_without_text == [1, 2, 3]
+
+
+def test_encrypted_pdf_needs_its_password():
+    content, expected = sample_documents.encrypted("बारिश-2026")
+
+    with pytest.raises(PdfError, match="needs a password"):
+        extract_outline(content)
+    with pytest.raises(PdfError, match="needs a password"):
+        extract_outline(content, "wrong")
+    assert extract_outline(content, "बारिश-2026").as_json() == expected
+
+
+def test_encrypted_pdf_without_user_password_opens():
+    content, expected = sample_documents.encrypted("")
+
+    assert extract_outline(content).as_json() == expected
+
+
+@pytest.mark.parametrize("content", [b"", b"not a PDF at all", b"%PDF-1.7\n%%EOF\n"], ids=["empty", "text", "header-only"])
+def test_broken_file_is_rejected(content):
+    with pytest.raises(PdfError, match="not a readable PDF"):
+        extract_outline(content)
+
+
+def test_file_without_its_last_quarter_still_ends_in_a_clear_result():
+    content, _ = sample_documents.numbered_report(3)
+
+    try:
+        document = extract_outline(content[: len(content) * 3 // 4])
+    except PdfError:
+        return
+    assert document.pages <= 3
+
+
+def test_heading_smaller_than_the_text_is_found():
+    pages = [[(60, 90, "Helvetica-Bold", 11, f"{n}.1 Tenets of Trust"), *paragraph(115, 12, 12)] for n in (1, 2, 3)]
+
+    assert outline(draw(pages)) == [("H2", 1, "1.1 Tenets of Trust"), ("H2", 2, "2.1 Tenets of Trust"), ("H2", 3, "3.1 Tenets of Trust")]
+
+
+def test_numbered_list_in_text_style_is_no_heading():
+    items = [(60, 200 + 26 * i, "Times-Roman", 10, f"{i}. Close the valve") for i in range(1, 6)]
+
+    assert outline(draw([[*paragraph(90), *items, *paragraph(400)]])) == []
+
+
+def test_bold_opening_of_a_paragraph_is_no_heading():
+    rows = [
+        *paragraph(90),
+        (60, 180, "Times-Bold", 10, "All pumps are checked every week. The readings are kept in the office"),
+        *paragraph(193),
+    ]
+
+    assert outline(draw([rows])) == []
+
+
+def test_header_with_page_number_is_dropped_but_numbered_heading_stays():
+    pages = [
+        [(60, 40, "Helvetica", 10, f"Water Council, page {n}"), (60, 80, "Helvetica-Bold", 14, f"Season {n}"), *paragraph(110)]
+        for n in range(1, 6)
+    ]
+    pages[0].insert(1, (60, 60, "Helvetica-Bold", 22, "Pump Readings"))
+
+    assert [text for _, _, text in outline(draw(pages))] == ["Season 1", "Season 2", "Season 3", "Season 4", "Season 5"]
+
+
+def test_label_that_repeats_all_the_time_is_no_heading():
+    rows = [row for i in range(5) for row in ((60, 90 + 110 * i, "Times-Bold", 14, "Input"), *paragraph(110 + 110 * i, 4))]
+
+    assert outline(draw([[], [(60, 60, "Times-Bold", 14, "Examples"), *rows]])) == [("H1", 2, "Examples")]
+
+
+def test_heading_over_two_lines_is_joined():
+    pages = [[], [
+        (60, 90, "Helvetica-Bold", 16, "Migrating the Old Town to the New"),
+        (60, 110, "Helvetica-Bold", 16, "Water Network"),
+        *paragraph(140),
+    ]]
+
+    assert outline(draw(pages)) == [("H1", 2, "Migrating the Old Town to the New Water Network")]
+
+
+def test_number_and_text_apart_by_a_tab_are_joined():
+    pages = [[(60, 90, "Helvetica-Bold", 14, f"{n}."), (110, 90, "Helvetica-Bold", 14, "Costs"), *paragraph(120)] for n in (1, 2, 3)]
+
+    assert outline(draw(pages)) == [("H1", 1, "1. Costs"), ("H1", 2, "2. Costs"), ("H1", 3, "3. Costs")]
+
+
+def test_level_is_not_skipped():
+    pages = [[], [
+        (60, 90, "Helvetica-Bold", 18, "Appendix"), *paragraph(120),
+        (60, 220, "Helvetica-Bold", 14, "Pumps"), *paragraph(245),
+        (60, 340, "Helvetica-Bold", 12, "Old Town"), *paragraph(365),
+        (60, 460, "Helvetica-Bold", 18, "Sources"), *paragraph(485),
+        (60, 580, "Helvetica-Bold", 12, "Archives"), *paragraph(605),
+    ]]
+
+    assert [(level, text) for level, _, text in outline(draw(pages))] == [
+        ("H1", "Appendix"), ("H2", "Pumps"), ("H3", "Old Town"), ("H1", "Sources"), ("H2", "Archives"),
+    ]
+
+
+def test_page_turned_by_90_degrees_reads_like_an_upright_one():
+    rows = [(60, 60, "Helvetica-Bold", 18, "Costs"), *[(60, 90 + 13 * i, "Times-Roman", 10, TEXT) for i in range(6)]]
+
+    assert outline(draw([[], rows], rotate=90)) == [("H1", 2, "Costs")]
+
+
+def test_text_drawn_twice_is_read_once():
+    shadow = [(60.4, 90, "Helvetica-Bold", 16, "Leaks"), (60, 90, "Helvetica-Bold", 16, "Leaks")]
+
+    assert outline(draw([[], [*shadow, *paragraph(120)]])) == [("H1", 2, "Leaks")]
+
+
+def test_ligature_keeps_both_letters():
+    stream = b"BT /F1 20 Tf 60 700 Td (Di\x01erences) Tj ET"
+    cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <00660066> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >> stream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /ToUnicode 6 0 R >>",
+        b"<< /Length %d >> stream\n%s\nendstream" % (len(cmap), cmap),
+    ]
+    pdf = b"%PDF-1.7\n" + b"".join(b"%d 0 obj %s endobj\n" % (i, item) for i, item in enumerate(objects, 1))
+    pdf += b"trailer << /Root 1 0 R /Size 7 >>\n%%EOF\n"
+
+    from pdf_outline.reader import read_pages
+
+    assert [line.text for page in read_pages(pdf) for line in page.lines] == ["Differences"]

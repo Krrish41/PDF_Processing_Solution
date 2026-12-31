@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-outline"
+version = "2.0.0"
+description = "Finds the title and the headings of a PDF from its font sizes and numbering"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["pypdfium2==5.16.1"]
+
+[project.optional-dependencies]
+dev = ["pillow>=12", "pytest>=9", "reportlab>=5"]
+
+[project.scripts]
+pdf-outline = "pdf_outline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "scripts"]
+testpaths = ["tests"]

@@ -1,10 +1,9 @@
-FROM --platform=linux/amd64 python:3.9-slim
+FROM python:3.14-slim
 
 WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install --no-cache-dir .
 
-COPY requirements.txt requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY main.py main.py
-
-ENTRYPOINT ["python", "main.py"]
+ENTRYPOINT ["pdf-outline"]
+CMD ["/app/input", "/app/output"]
