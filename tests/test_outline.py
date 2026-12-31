@@ -45,6 +45,20 @@ def test_outline_of_generated_document(kind):
     assert document.as_json() == expected
 
 
+def test_sections_hold_the_text_between_two_headings():
+    pages = [[
+        (60, 50, "Helvetica-Bold", 22, "Water Report"), (60, 80, "Times-Roman", 10, "Written in June."),
+        (60, 120, "Helvetica-Bold", 14, "Costs"), (60, 145, "Times-Roman", 10, "The pumps cost 1,184.50 rupees."),
+        (60, 190, "Helvetica-Bold", 14, "Staff"), (60, 215, "Times-Roman", 10, "Two people work"), (60, 228, "Times-Roman", 10, "in the office."),
+    ]]
+
+    assert extract_outline(draw(pages)).sections == [
+        {"title": "Water Report", "page": 1, "text": "Written in June."},
+        {"title": "Costs", "page": 1, "text": "The pumps cost 1,184.50 rupees."},
+        {"title": "Staff", "page": 1, "text": "Two people work in the office."},
+    ]
+
+
 def test_scanned_pages_are_reported():
     content, _ = sample_documents.scanned(3)
 
@@ -127,6 +141,16 @@ def test_contents_without_page_numbers_is_left_out():
     text = [row for i, name in enumerate(names) for row in ((60, 60 + 110 * i, "Times-Bold", 14, name), *paragraph(80 + 110 * i))]
 
     assert outline(draw([contents, text])) == [("H2", 2, name) for name in names]
+
+
+def test_title_in_text_size_stands_above_the_first_heading():
+    first = [(60, 60, "Helvetica-Bold", 10, "Guide to the Old Town"), (60, 85, "Helvetica-Bold", 10, "Introduction"), *paragraph(110)]
+    second = [(60, 60, "Helvetica-Bold", 10, "Markets"), *paragraph(85)]
+
+    document = extract_outline(draw([first, second]))
+
+    assert document.title == "Guide to the Old Town"
+    assert [h["text"] for h in document.headings] == ["Introduction", "Markets"]
 
 
 def test_heading_over_two_lines_is_joined():

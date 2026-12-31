@@ -53,6 +53,7 @@ class Document:
     headings: list[dict]
     pages: int
     pages_without_text: list[int]
+    sections: list[dict]  # title, page and text of each part between two headings
 
     def as_json(self):
         return {"title": self.title, "outline": self.headings}
@@ -67,7 +68,7 @@ def outline_of(pages):
     empty = [page.number for page in pages if not page.lines]
     body = _body_style(pages)
     if body is None:
-        return Document("", [], len(pages), empty)
+        return Document("", [], len(pages), empty, [])
     lines_by_page = _without_furniture(pages, body)
 
     blocks = []
@@ -91,7 +92,21 @@ def outline_of(pages):
         {"level": f"H{level}", "text": block.text, "page": block.first.page}
         for block, level in _with_levels(candidates, body, len(pages))
     ]
-    return Document(title, headings, len(pages), empty)
+    sections = _sections(blocks, title_blocks, candidates, title)
+    return Document(title, headings, len(pages), empty, sections)
+
+
+def _sections(blocks, title_blocks, headings, title):
+    """Cut the text at the headings. What stands before the first one belongs to the title."""
+    starts = {id(block) for block in headings}
+    skipped = {id(block) for block in title_blocks}
+    sections = [{"title": title, "page": 1, "text": []}]
+    for block in blocks:
+        if id(block) in starts:
+            sections.append({"title": block.text, "page": block.first.page, "text": []})
+        elif id(block) not in skipped:
+            sections[-1]["text"].append(block.text)
+    return [{**section, "text": "\n".join(section["text"])} for section in sections if section["text"]]
 
 
 def _without_furniture(pages, body):
@@ -210,7 +225,9 @@ def _title_blocks(blocks, body):
         return []
     size = max(block.first.size for block in first_page)
     if size <= 1.07 * body.size:
-        return []
+        # All in one size: a bold first line right above another heading is the title.
+        bold = [_stands_out(block, body, body.size) and block.first.bold for block in first_page[:2]]
+        return first_page[:1] if bold == [True, True] and not NUMBERED.match(first_page[0].text) else []
     start = next(i for i, block in enumerate(first_page) if block.first.size == size)
     if NUMBERED.match(first_page[start].text):
         return []
