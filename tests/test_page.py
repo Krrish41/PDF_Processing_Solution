@@ -220,12 +220,14 @@ def test_click_on_a_heading_shows_its_page(open_page):
     page.wait_for_selector("#page-number:text('Page 7 of 8')")
 
 
-@pytest.mark.parametrize("width", [1024, 1280, 1920])
+@pytest.mark.parametrize("width", [1024, 1440, 1920])
 def test_parts_of_the_first_screen_do_not_touch(open_page, width):
     page = open_page(size=(width, 800))
     page.wait_for_selector(DONE)
     button, outline = page.locator("#next").bounding_box(), page.locator("#outline-view").bounding_box()
     assert page.locator(".lead").bounding_box()["x"] < page.locator("#previous").bounding_box()["x"]
+    ends = page.eval_on_selector_all("#headline span", "spans => spans.map(span => { const text = document.createRange(); text.selectNodeContents(span); return text.getBoundingClientRect().right; })")
+    assert max(ends) < page.locator("#place").bounding_box()["x"]
     assert button["x"] + button["width"] < outline["x"]
     assert outline["x"] + outline["width"] <= width
 

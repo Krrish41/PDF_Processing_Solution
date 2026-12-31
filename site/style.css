@@ -27,7 +27,7 @@
   --size-text: 1.125rem;
   --size-large: 1.5rem;
   --size-title: clamp(2.25rem, 1.2rem + 3.6vw, 4.5rem);
-  --size-headline: clamp(3.1rem, 0.2rem + 6.9vw, 9rem);
+  --size-headline: clamp(3.1rem, 5.8vw, 9rem); /* ends before the sheet begins */
   --side: clamp(1rem, 4vw, 4rem);
   --settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
