@@ -3,6 +3,8 @@
 python scripts/build_site.py [--serve 5360]
 
 Needs the packages of the "dev" extra. Pyodide and PDFium are downloaded once into .cache/ and checked.
+
+Download managers take files that end in .bin, .zip or .pdf away from the page, so no file that it loads ends like that.
 """
 
 import argparse
@@ -84,15 +86,15 @@ def add_engine(folder):
     folder.mkdir()
     with tarfile.open(download(*PYODIDE)) as package:
         for name in PYODIDE_FILES:
-            (folder / name).write_bytes(package.extractfile(f"package/{name}").read())
+            (folder / name.replace(".zip", ".pack")).write_bytes(package.extractfile(f"package/{name}").read())
     shutil.copy(download(*PDFIUM), folder)
-    with zipfile.ZipFile(folder / "pdf-outline.zip", "w", zipfile.ZIP_DEFLATED) as packed:
+    with zipfile.ZipFile(folder / "pdf-outline.pack", "w", zipfile.ZIP_DEFLATED) as packed:
         packed.write(SITE / "browser.py", "browser.py")
         for path in sorted((ROOT / "src" / "pdf_outline").glob("*.py")):
             packed.write(path, f"pdf_outline/{path.name}")
     version = json.loads((folder / "pyodide-lock.json").read_text(encoding="utf-8"))["info"]["python"]
     if version.startswith("%d.%d." % sys.version_info[:2]):
-        for archive in [folder / "python_stdlib.zip", *folder.glob("*.whl"), folder / "pdf-outline.zip"]:
+        for archive in [*folder.glob("*.pack"), *folder.glob("*.whl")]:
             compile_python(archive)
     else:
         print(f"build_site.py: Pyodide has Python {version}. Built with another version, the page works but starts slower.")
@@ -208,6 +210,8 @@ def build(target):
     add_samples(target / "samples")
     add_show(target / "show", SITE / "samples" / "nist-sp-800-207.pdf")
     add_cards(target / "show", target / "samples")
+    for path in (target / "samples").glob("*.pdf"):
+        path.rename(path.with_suffix(".sample"))
     files = [path for path in target.rglob("*") if path.is_file()]
     print(f"{len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.1f} MB in {target}")
 

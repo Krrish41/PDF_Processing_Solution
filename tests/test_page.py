@@ -25,7 +25,7 @@ playwright_api = pytest.importorskip("playwright.sync_api")
 SITE = Path(__file__).parent.parent / "_site"
 pytestmark = pytest.mark.skipif(not SITE.exists(), reason="needs python scripts/build_site.py")
 WAIT = 180_000  # Python takes a minute to start on a computer that is busy with other things
-GUIDE = SITE / "samples" / "nist-sp-800-207.pdf"
+GUIDE = SITE.parent / "site" / "samples" / "nist-sp-800-207.pdf"
 # Some headings are in the outline while others are still on their way
 SOME_LANDED = "#outline:has(.fresh):has(.waiting)"
 SAVES_DATA = "Object.defineProperty(navigator, 'connection', { value: { saveData: true } });"
@@ -189,13 +189,13 @@ def test_first_file_waits_for_the_reader_and_says_so(open_page):
     page.wait_for_timeout(1000)
     assert page.workers == []
     held = []
-    page.route("**/engine/python_stdlib.zip", held.append)
+    page.route("**/engine/python_stdlib.pack", held.append)
     choose(page, "report.pdf", sample_documents.numbered_report(3)[0])
     page.wait_for_selector("text=Loading the PDF reader, about 10 MB")
     page.wait_for_selector("#reading-bar[value]")
     while not held:
         page.wait_for_timeout(50)
-    page.unroute("**/engine/python_stdlib.zip")  # lets it go on
+    page.unroute("**/engine/python_stdlib.pack")  # lets it go on
     page.wait_for_selector("text=Starting the PDF reader")
     wait_for_result(page, "report.pdf")
 
@@ -266,6 +266,16 @@ def test_scan_is_explained(page):
     page.mouse.up()
     page.wait_for_selector("text=this is probably a scan")
     assert page.locator("#outline-view").is_hidden()
+
+
+def test_no_file_has_an_ending_that_download_managers_take():
+    assert not [path.name for path in SITE.rglob("*") if path.suffix in (".bin", ".pdf", ".zip")]
+
+
+def test_sample_that_a_download_manager_took_is_named(page):
+    page.route("**/samples/*", lambda route: route.fulfill(status=204))
+    page.click("text=Encrypted")
+    page.wait_for_selector("text=encrypted.pdf could not be loaded")
 
 
 def test_broken_file_is_named_and_the_next_one_opens(page):

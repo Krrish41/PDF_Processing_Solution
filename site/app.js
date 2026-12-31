@@ -182,9 +182,9 @@ async function openSample(key) {
   current = job;
   emptyDesk();
   showReading(`Loading ${name}`);
-  const response = await fetch(`samples/${key}.pdf`).catch(() => null);
+  const response = await fetch(`samples/${key}.sample`).catch(() => null);
   if (current !== job) return;
-  if (!response?.ok) return backToStart(PROBLEMS.sample(name));
+  if (response?.status !== 200) return backToStart(PROBLEMS.sample(name)); // 204 comes from download managers that take the file
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (current === job) read(name, bytes);
 }
@@ -230,7 +230,7 @@ function savedPictures({ opening, atlas, first }) {
   return async (number, width) => {
     if (number === opening) return { source: await get("show/opening.webp") };
     if (width) {
-      reader ??= fetch(`samples/${GUIDE}.pdf`)
+      reader ??= fetch(`samples/${GUIDE}.sample`)
         .then((response) => response.arrayBuffer())
         .then((bytes) => ask({ type: "read", bytes: new Uint8Array(bytes), password: "" }))
         .then((answer) => (answer.problem ? null : drawnByReader()));

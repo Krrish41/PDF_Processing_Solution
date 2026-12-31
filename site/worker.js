@@ -3,6 +3,7 @@
 import { loadPyodide } from "./engine/pyodide.mjs";
 
 const PDFIUM = "pypdfium2-5.16.1-py3-none-pyemscripten_2026_0_wasm32.whl";
+const LIBRARY = "python_stdlib.pack";
 const folder = new URL("./engine/", import.meta.url).href;
 
 let size = 0; // bytes that have arrived
@@ -10,7 +11,7 @@ let size = 0; // bytes that have arrived
 // All files come first, so that the page can say when the loading ends and the start of Python begins.
 async function load(name) {
   const response = await fetch(folder + name);
-  if (!response.ok) throw new Error(`${name}: ${response.status}`);
+  if (response.status !== 200) throw new Error(`${name}: ${response.status}`); // 204 comes from download managers that take the file
   const parts = [];
   for (let body = response.body.getReader(), part = await body.read(); !part.done; part = await body.read()) {
     parts.push(part.value);
@@ -21,10 +22,10 @@ async function load(name) {
 }
 
 async function start() {
-  const names = ["pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", PDFIUM, "pdf-outline.zip"];
+  const names = ["pyodide.asm.mjs", "pyodide.asm.wasm", LIBRARY, PDFIUM, "pdf-outline.pack"];
   const packed = (await Promise.all(names.map(load))).at(-1);
   self.postMessage({ type: "loaded" });
-  const python = await loadPyodide({ indexURL: folder });
+  const python = await loadPyodide({ indexURL: folder, stdLibURL: folder + LIBRARY });
   await python.loadPackage(folder + PDFIUM, { messageCallback: () => {} });
   python.unpackArchive(packed, "zip");
   return python.pyimport("browser");
