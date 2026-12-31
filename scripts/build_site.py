@@ -130,7 +130,7 @@ def verdict(line, is_heading, repeated):
 
 def family(font):
     """The name of a font for people: ABCDEF+TimesNewRomanPS-BoldMT is Times New Roman."""
-    name = re.split(r"[-,]", font.split("+")[-1])[0].removesuffix("MT").removesuffix("PS")
+    name = re.split(r"[-, ]", font.split("+")[-1])[0].removesuffix("MT").removesuffix("PS")
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
 
 
@@ -169,6 +169,7 @@ def add_show(folder, pdf):
             "pagesWithoutText": found.pages_without_text,
             "sizes": [[page.width, page.height] for page in pages],
         },
+        "engineSize": sum(path.stat().st_size for path in (folder.parent / "engine").iterdir() if path.name not in ("pyodide.mjs", "pyodide-lock.json")),
         "opening": OPENING_PAGE,
         "atlas": ATLAS,
         "lines": lines,

@@ -5,11 +5,19 @@ import { loadPyodide } from "./engine/pyodide.mjs";
 const PDFIUM = "pypdfium2-5.16.1-py3-none-pyemscripten_2026_0_wasm32.whl";
 const folder = new URL("./engine/", import.meta.url).href;
 
+let size = 0; // bytes that have arrived
+
 // All files come first, so that the page can say when the loading ends and the start of Python begins.
 async function load(name) {
   const response = await fetch(folder + name);
   if (!response.ok) throw new Error(`${name}: ${response.status}`);
-  return response.arrayBuffer();
+  const parts = [];
+  for (let body = response.body.getReader(), part = await body.read(); !part.done; part = await body.read()) {
+    parts.push(part.value);
+    size += part.value.length;
+    self.postMessage({ type: "loading", size });
+  }
+  return new Blob(parts).arrayBuffer();
 }
 
 async function start() {

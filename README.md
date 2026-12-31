@@ -42,12 +42,12 @@ A PDF holds letters with position, size and font, but no headings. The engine me
 
 ## How well it works
 
-Compared with the bookmarks that the authors put into their files, 2026-12-31:
+Compared with the bookmarks that the authors put into their files, last run on 2027-01-01:
 
 | Documents | Headings | Found | Found with the right level | Reported headings that are bookmarks |
 | :--- | ---: | ---: | ---: | ---: |
 | 8 it had never seen, first run | 706 | 95% | 94% | 74% |
-| The same 8 after two more rules | 706 | 98% | 96% | 79% |
+| The same 8 after four more rules | 706 | 98% | 96% | 79% |
 | 25 used to write the rules | 1452 | 98% | 97% | 80% |
 
 ![The first row as strips of paper, one for each heading: 672 yellow ones were found, 34 hollow ones were missed](docs/first-test.jpg)

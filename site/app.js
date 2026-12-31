@@ -16,6 +16,7 @@ const PROBLEMS = {
   engine: (name, text) => `The PDF reader could not be loaded: ${text}. Check the connection and reload the page.`,
   sample: (name) => `${name} could not be loaded. Check the connection and open it again.`,
 };
+const LOADING = "Loading the PDF reader, about 10 MB";
 const LONG_WAIT = 60_000;
 const LONGEST_SHOW = 40; // pages of an own PDF that pass under the light, the others are only listed
 
@@ -24,19 +25,21 @@ const count = (number, noun) => `${number.toLocaleString("en")} ${noun}${number 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const wide = matchMedia("(min-width: 1024px)");
 
-let worker, waiting, nextId, engineLoaded, engineReady, engineFailure;
+let worker, waiting, nextId, engineSize, engineLoaded, engineReady, engineFailure;
 let current = null; // the open document: name, answer, pages, picture(), selected heading, page
 let locked = null; // name and bytes of a PDF that waits for its password
 let guide = null;
 let desk = null;
 let searching = false; // the light goes over an empty sheet
 
-// The reader: Python in a worker. It is 10 MB, so it is only loaded when somebody comes near the button or brings a file.
+// The reader: Python in a worker. It is 10 MB, so a phone loads it only when somebody touches the button or brings a file.
+// A computer loads it as soon as the first show is over.
 
 function startEngine() {
   worker?.terminate();
   waiting = new Map();
   nextId = 1;
+  engineSize = 0;
   engineLoaded = false;
   engineReady = false;
   engineFailure = null;
@@ -46,6 +49,10 @@ function startEngine() {
     if (data.type === "answer") {
       waiting.get(data.id)?.resolve(data.answer);
       waiting.delete(data.id);
+    }
+    if (data.type === "loading") {
+      engineSize = data.size;
+      if (current?.bytes && !current.answer) showReading(LOADING, engineSize, guide.engineSize);
     }
     if (data.type === "loaded") {
       engineLoaded = true;
@@ -58,6 +65,13 @@ function startEngine() {
     if (data.type === "failed") stopWaiting(data.text);
   };
   worker.onerror = (event) => stopWaiting(event.message || "the browser stopped it");
+}
+
+function startEngineAhead() {
+  const { saveData, type, effectiveType } = navigator.connection ?? {};
+  const costs = saveData || type === "cellular" || (effectiveType && effectiveType !== "4g");
+  if (worker || costs || !matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  (window.requestIdleCallback ?? setTimeout)(() => { if (!worker) startEngine(); });
 }
 
 function stopWaiting(text) {
@@ -131,7 +145,9 @@ async function read(name, bytes, password = "") {
   current = job;
   emptyDesk();
   if (!worker) startEngine();
-  showReading(engineReady ? `Reading ${name}` : engineLoaded ? "Starting the PDF reader" : "Loading the PDF reader, about 10 MB");
+  if (engineReady) showReading(`Reading ${name}`);
+  else if (engineLoaded) showReading("Starting the PDF reader");
+  else showReading(LOADING, engineSize, guide.engineSize);
   element("slow").hidden = true;
   setTimeout(() => { if (current === job && !job.answer) element("slow").hidden = false; }, LONG_WAIT);
   const answer = await ask({ type: "read", bytes, password }, (done, all) => {
@@ -374,6 +390,7 @@ async function open({ name, answer, picture, opening, lines }, play = true) {
   await showPage(first.number, null);
   if (lines && current === job) desk.setLines(lines);
   relieve();
+  startEngineAhead();
 }
 
 /** End the show: everything that is still on its way has landed. */
@@ -508,7 +525,14 @@ element("cancel").addEventListener("click", () => {
   current = null;
   leaveResult();
 });
-element("another").addEventListener("click", leaveResult);
+element("another").addEventListener("click", () => {
+  element("file").value = "";
+  element("file").click();
+});
+element("back").addEventListener("click", () => {
+  leaveResult();
+  element("cases").scrollIntoView();
+});
 element("download").addEventListener("click", download);
 element("copy").addEventListener("click", copy);
 element("again").addEventListener("click", () => open({ ...current, opening: current.name === guide.name ? guide.opening : undefined, lines: current.lines }));

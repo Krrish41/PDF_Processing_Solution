@@ -20,6 +20,8 @@ BULLET = re.compile(r"[•●○◦▪■□–—*·\-]\s")
 LEADER = re.compile(r"(\.\s?){4,}\s*[\divxlc]+\s*$|…+\s*\d+\s*$")
 LISTING = re.compile(r"\d{1,3}:\s|.*[←→∈≤≥≠∥=]")  # lines of algorithms and formulas
 SENTENCE_END = re.compile(r"[a-z)]{2}\.\s+[A-Z]")
+ROMAN = re.compile(r"([IVX]+)\.\s+\S")
+LETTERED = re.compile(r"([A-Z])\.\s+\S")
 DEEPEST = 4
 REPEATED = 5
 
@@ -216,10 +218,18 @@ def _blocks(lines, labels):
     ends = defaultdict(float)
     for line in lines:
         ends[line.x0 // 40] = max(ends[line.x0 // 40], line.x1)
+
+    def column_end(line):
+        end = ends[line.x0 // 40]
+        if not _is_in_capitals(line):
+            return end
+        # A centered line starts where no other line does. The ones around it show how far the column goes.
+        return max([end, *(other.x1 for other in lines if other.x0 < line.x0 < other.x1)])
+
     for line in lines:
         gap = (line.baseline - before.baseline) / line.size if before and line.size else 0
         if before is None or gap <= 0:
-            blocks.append(Block([line], 99, ends[line.x0 // 40]))
+            blocks.append(Block([line], 99, column_end(line)))
         elif (
             abs(line.size - before.size) < 0.3
             and line.bold == before.bold
@@ -229,13 +239,18 @@ def _blocks(lines, labels):
             and not (line.bold and line.text in labels)
             and not line.neighbours
             and not before.neighbours
+            and not (_is_in_capitals(before) and not line.text.isupper())
         ):
             blocks[-1].lines.append(line)
         else:
             blocks[-1].following = line
-            blocks.append(Block([line], gap, ends[line.x0 // 40], before))
+            blocks.append(Block([line], gap, column_end(line), before))
         before = line
     return blocks
+
+
+def _is_in_capitals(line):
+    return line.text.isupper() and _letters(line.text) >= 4
 
 
 def _title_blocks(blocks, body):
@@ -425,9 +440,10 @@ def _with_levels(candidates, body, pages):
 
     uses = Counter(size_of(block) for block in candidates)
     ranks = _ranks(uses)
+    depth_of = _depths(candidates)
     depths, numbered_pages = defaultdict(Counter), defaultdict(list)
     for block in candidates:
-        depth = _depth(block.text)
+        depth = depth_of[id(block)]
         if depth:
             depths[size_of(block)][depth] += 1
             numbered_pages[size_of(block)].append(block.first.page)
@@ -456,7 +472,7 @@ def _with_levels(candidates, body, pages):
     result = []
     above = []  # the headings this one stands under, as (level by style, level in the outline)
     for block in candidates:
-        size, depth = size_of(block), _depth(block.text)
+        size, depth = size_of(block), depth_of[id(block)]
         by_style = levels[size]
         if depth:
             by_style = depth if size in anchors else by_style + depth - min(depths[size])
@@ -486,9 +502,22 @@ def _label(text):
     return (match and (match[2] or match[3])) or ""
 
 
-def _depth(text):
-    label = _label(text)
-    return label.count(".") + 1 if label else 0
+def _depths(candidates):
+    """How deep the number of each heading is, 0 without a number: "2.1" is 2, and so is the "B." below "II."."""
+    chapters = {match[1] for match in (ROMAN.match(block.text) for block in candidates) if match}
+    roman = {"II", "III"} <= chapters
+    depths, letter = {}, ""
+    for block in candidates:
+        label = _label(block.text)
+        depth = label.count(".") + 1 if label else 0
+        if roman and not depth:
+            lettered = LETTERED.match(block.text)
+            if lettered and (lettered[1] not in "IVX" or ord(lettered[1]) - 1 == ord(letter or " ")):
+                depth, letter = 2, lettered[1]
+            elif ROMAN.match(block.text):
+                depth, letter = 1, ""
+        depths[id(block)] = depth
+    return depths
 
 
 def _letters(text):

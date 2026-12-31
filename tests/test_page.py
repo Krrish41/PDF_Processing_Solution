@@ -28,6 +28,7 @@ WAIT = 180_000  # Python takes a minute to start on a computer that is busy with
 GUIDE = SITE / "samples" / "nist-sp-800-207.pdf"
 # Some headings are in the outline while others are still on their way
 SOME_LANDED = "#outline:has(.fresh):has(.waiting)"
+SAVES_DATA = "Object.defineProperty(navigator, 'connection', { value: { saveData: true } });"
 DONE = "#outline-view:not([hidden]) >> text=/headings? on/"
 # Graphics without a graphics card, the same on every computer. They are slow, and the watchdog would end them.
 SOFTWARE_GRAPHICS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-watchdog"]
@@ -177,11 +178,21 @@ def test_scrolling_ends_the_show_and_measures_the_lines(open_page):
     assert any("web address" in text for text in told)
 
 
-def test_first_file_waits_for_the_reader_and_says_so(page):
+def test_reader_is_loaded_ahead_on_a_computer(page):
+    while not page.workers:
+        page.wait_for_timeout(50)
+
+
+def test_first_file_waits_for_the_reader_and_says_so(open_page):
+    page = open_page(script=SAVES_DATA)
+    page.wait_for_selector(DONE)
+    page.wait_for_timeout(1000)
+    assert page.workers == []
     held = []
     page.route("**/engine/python_stdlib.zip", held.append)
     choose(page, "report.pdf", sample_documents.numbered_report(3)[0])
     page.wait_for_selector("text=Loading the PDF reader, about 10 MB")
+    page.wait_for_selector("#reading-bar[value]")
     while not held:
         page.wait_for_timeout(50)
     page.unroute("**/engine/python_stdlib.zip")  # lets it go on
@@ -195,6 +206,10 @@ def test_own_pdf_is_read_shown_and_copied(page):
     wait_for_result(page, "report.pdf")
     assert outline_of(page) == expected
     assert yellow_share(page) > 0.002
+
+    page.click("text=Back to the examples")
+    page.wait_for_selector("#document-title:text('Zero Trust Architecture')", state="attached")
+    assert page.evaluate("Math.abs(document.getElementById('cases').getBoundingClientRect().top)") < 2
 
 
 def test_own_pdf_gets_the_same_show(open_page):

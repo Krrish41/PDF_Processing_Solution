@@ -4,8 +4,9 @@ python scripts/score.py                      the generated documents
 python scripts/score.py --real dev           public documents, against the bookmarks of their authors or, for
                                              three papers in two columns, against hand-made labels
 python scripts/score.py --real held-out      the same for documents that were chosen after the rules were written.
-                                             The first look at them was with the rules of commit e763f92. Two
-                                             rules came later, for small capitals and for captions such as D-1.
+                                             The first look at them was with the rules of commit e763f92. Some
+                                             rules came later: for small capitals, for captions such as D-1, for
+                                             chapters with Roman numbers and for headings in italics.
 Add --verbose for each heading that is missing or too much, and --json FILE to save each expected heading.
 """
 

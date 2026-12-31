@@ -9,6 +9,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
 BOLD_NAME = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|cmssbx", re.IGNORECASE)
+ITALIC_NAME = re.compile(r"ital|obli", re.IGNORECASE)
 FORCE_BOLD_FLAG = 1 << 18
 FILL_AND_STROKE = 2
 LABEL = re.compile(r"((appendix|chapter|section|part)\s+)?(\d{1,3}(\.\d{1,3}){0,4}|[A-Z](\.\d{1,3}){0,4}|[IVX]{1,5})[.):]?", re.IGNORECASE)
@@ -241,7 +242,7 @@ def _style(text, index, text_object, turn):
         or bool(raw.FPDFFont_GetFlags(font) & FORCE_BOLD_FLAG)
         or raw.FPDFTextObj_GetTextRenderMode(text_object) == FILL_AND_STROKE
     )
-    family = re.split(r"[-,]", name)[0]
+    family = re.split(r"[-,]", name)[0] + (" italic" if ITALIC_NAME.search(name) else "")
     return Style(round(size, 1), bold, family, upright)
 
 
@@ -277,10 +278,14 @@ def _line(piece, page):
     # PDFium gives letters outside the basic plane, such as mathematical ones, as two halves.
     text = "".join(piece.chars).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if text.isupper():
-        # In small capitals only the first letters of the words have the real size.
-        largest = max(each for (each, _), count in weights.items() if count >= 0.08 * len(piece.styles))
-        small_capitals = largest > 1.1 * size
-        size = largest
+        # In small capitals only the first letters of the words have the real size, and a number such as "III.".
+        letters = {}
+        for char, style in zip(piece.chars, piece.styles):
+            if char.isalpha():
+                letters[style.size] = letters.get(style.size, 0) + 1
+        enough = 0.08 * len(piece.styles)
+        size = max(each for (each, _), count in weights.items() if count >= enough)
+        small_capitals = size > 1.1 * min((each for each, count in letters.items() if count >= enough), default=size)
     return Line(
         page=page,
         text=text,

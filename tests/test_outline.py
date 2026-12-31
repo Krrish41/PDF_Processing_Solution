@@ -112,21 +112,42 @@ def test_captions_of_tables_are_no_headings():
     assert {text for _, _, text in outline(draw(pages))}.isdisjoint(captions)
 
 
-def test_heading_in_small_capitals_is_as_large_as_its_first_letters():
-    def small_capitals(top, text):
-        x = 60
-        for word in text.split():
-            for part, size in ((word[0], 10), (word[1:], 8)):
-                yield x, top, "Times-Roman", size, part
-                x += stringWidth(part, "Times-Roman", size)
-            x += 4
+def small_capitals(top, text, x=60):
+    """Words with a first letter in size 10 and the others in size 8. Numbers such as "II." are large as a whole."""
+    for word in text.split():
+        large = len(word) if word.endswith(".") else 1
+        for part, size in ((word[:large], 10), (word[large:], 8)):
+            yield x, top, "Times-Roman", size, part
+            x += stringWidth(part, "Times-Roman", size)
+        x += 4
 
+
+def test_heading_in_small_capitals_is_as_large_as_its_first_letters():
     pages = [
         [(60, 60, "Times-Roman", 17, "Images as Words"), *paragraph(90), *small_capitals(180, "SETUP OF THE STUDY"), *paragraph(200)],
         [*small_capitals(60, "RESULTS BY VILLAGE"), *paragraph(80, 12)],
     ]
 
     assert [text for _, _, text in outline(draw(pages))] == ["SETUP OF THE STUDY", "RESULTS BY VILLAGE"]
+
+
+def test_chapters_with_roman_numbers_stand_right_above_their_text():
+    """As in many conference papers: centered, in the font of the text, and with letters for the level below."""
+    pages = [
+        [(60, 60, "Times-Roman", 20, "Wells of the Valley"), *small_capitals(110, "I. INTRODUCTION", 200), *paragraph(123), *paragraph(200)],
+        [
+            *small_capitals(60, "II. METHOD", 210), *paragraph(73),
+            (60, 150, "Times-Italic", 10, "A. Choice of the Wells"), *paragraph(163),
+            (60, 240, "Times-Italic", 10, "B. Samples"), *paragraph(253),
+            *small_capitals(330, "III. LIMITS", 212), *paragraph(343),
+        ],
+        [*small_capitals(60, "REFERENCES", 214), *[(60, 73 + 11 * i, "Times-Roman", 8, f"[{i + 1}] {TEXT}") for i in range(8)]],
+    ]
+
+    assert outline(draw(pages)) == [
+        ("H1", 1, "I. INTRODUCTION"), ("H1", 2, "II. METHOD"), ("H2", 2, "A. Choice of the Wells"), ("H2", 2, "B. Samples"),
+        ("H1", 2, "III. LIMITS"), ("H1", 3, "REFERENCES"),
+    ]
 
 
 def test_numbered_lines_of_an_algorithm_are_no_headings():
