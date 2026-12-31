@@ -208,7 +208,6 @@ def build(target):
     add_samples(target / "samples")
     add_show(target / "show", SITE / "samples" / "nist-sp-800-207.pdf")
     add_cards(target / "show", target / "samples")
-    shutil.copy(ROOT / "docs" / "first-test.jpg", target / "preview.jpg")
     files = [path for path in target.rglob("*") if path.is_file()]
     print(f"{len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.1f} MB in {target}")
 
