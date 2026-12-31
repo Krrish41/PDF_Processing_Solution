@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import sample_documents
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
 from pdf_outline import PdfError, extract_outline
@@ -87,6 +88,33 @@ def test_recipe_names_above_a_label_in_the_same_style_are_found():
     ]
 
     assert [text for _, _, text in outline(draw(pages))] == names
+
+
+def test_captions_of_tables_are_no_headings():
+    captions = ["Table 1: Wells by district", "TABLE D-1: INPUTS", "Figure B.2 Map of the wells"]
+    pages = [
+        [(60, 60, "Helvetica-Bold", 14, "Water"), *paragraph(90), (60, 200, "Helvetica-Bold", 14, caption), *paragraph(230)]
+        for caption in captions
+    ]
+
+    assert {text for _, _, text in outline(draw(pages))}.isdisjoint(captions)
+
+
+def test_heading_in_small_capitals_is_as_large_as_its_first_letters():
+    def small_capitals(top, text):
+        x = 60
+        for word in text.split():
+            for part, size in ((word[0], 10), (word[1:], 8)):
+                yield x, top, "Times-Roman", size, part
+                x += stringWidth(part, "Times-Roman", size)
+            x += 4
+
+    pages = [
+        [(60, 60, "Times-Roman", 17, "Images as Words"), *paragraph(90), *small_capitals(180, "SETUP OF THE STUDY"), *paragraph(200)],
+        [*small_capitals(60, "RESULTS BY VILLAGE"), *paragraph(80, 12)],
+    ]
+
+    assert [text for _, _, text in outline(draw(pages))] == ["SETUP OF THE STUDY", "RESULTS BY VILLAGE"]
 
 
 def test_numbered_lines_of_an_algorithm_are_no_headings():

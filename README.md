@@ -1,97 +1,78 @@
-# PDF Processing Solution
+# PDF outline
 
-This tool extracts a structured outline (Title, H1, H2, H3) from text-based PDFs using layout and font-based heuristics. It works fully offline, fits within Docker image constraints, and outputs a clean hierarchical JSON for each input document.
+Finds the title and the headings of a PDF, with level and page number, also if the file has no bookmarks.
 
-## Overview
+**[Open a PDF in the browser](https://krrish41.github.io/PDF_Processing_Solution/)**. The page reads it on your computer and uploads nothing.
 
-- Uses **pdfplumber** to extract text, layout (font size, position), and structure from each PDF page
-- Determines the **document title** by selecting the largest and most centered text on the first page
-- Remaining text is grouped by **font size** and numerically prefixed patterns (like `1.`, `1.2`, etc.) to infer heading levels
-- Heading levels are mapped to:
-  - `H1`: Largest heading size after title
-  - `H2`: Next size down
-  - `H3`: Next size down (optional)
-- Outputs a structured JSON outline with heading `level`, `text`, and `page` number
+![Left the outline of a NIST report, right its page 20 with the headings 3.1 and 3.1.1 marked in yellow](docs/page.png)
 
-## Tech Stack
+It is for everyone who searches, splits or indexes PDFs and needs their structure. It began as an entry for round 1A of the Adobe India Hackathon 2025. The engine was written anew in December 2026.
 
-- **Python 3.9**
-- **pdfplumber**: For PDF parsing and text extraction
-- **Standard Python libraries**: `json`, `re`, `pathlib`
+## Use it
 
-No ML models or training involved — heuristic, layout-aware approach ensures light weight and fast processing.
+With Docker, without a network:
 
-## Project Structure
-
-```
-.
-├── input/                  # Place your PDF files here
-├── output/                 # JSON outputs appear here
-├── main.py                 # Main logic for extraction
-├── requirements.txt        # Python dependencies
-├── Dockerfile              # Docker build file
-├── Commands to run.txt     # Sample terminal commands
-└── README.md               # You're reading it!
-```
-
-## How to Build and Run (Docker)
-
-Recommended for reproducible and dependency-free execution.
-
-1. **Place your PDF(s) in the `input/` folder.**
-
-2. **Build the Docker image:**
 ```bash
-docker build --platform linux/amd64 -t mysolution:latest .
+docker build -t pdf-outline .
+docker run --rm --network none -v "$PWD/input:/app/input:ro" -v "$PWD/output:/app/output" pdf-outline
 ```
 
-3. **Run the container:**
+With Python 3.12 or newer, for one file or a folder:
+
 ```bash
-docker run --rm \
--v /absolute/path/to/input:/app/input \
--v /absolute/path/to/output:/app/output \
---network none mysolution:latest
+pip install https://github.com/Krrish41/PDF_Processing_Solution/archive/main.zip
+pdf-outline report.pdf output
 ```
 
-Replace `/absolute/path/to/input` and `/absolute/path/to/output` with absolute paths on your system.
-
-## Local Python Run (for Development)
-
-1. **Install requirements:**
-```bash
-pip install -r requirements.txt
-```
-
-2. **Place your PDF(s) in `input/` folder.**
-
-3. **Run the script:**
-```bash
-python main.py
-```
-
-Outputs will be saved as `.json` in the `output/` directory.
-
-## Output Format
-
-Each output JSON will follow this structure:
+Each PDF gets a JSON file. `--password` opens encrypted ones.
 
 ```json
 {
-  "title": "Document Title",
+  "title": "Zero Trust Architecture",
   "outline": [
-    {"level": "H1", "text": "Introduction", "page": 1},
-    {"level": "H2", "text": "1.1 Background", "page": 2},
-    {"level": "H3", "text": "1.1.1 Problem Statement", "page": 2}
+    { "level": "H1", "text": "1 Introduction", "page": 10 },
+    { "level": "H2", "text": "1.2 Structure of This Document", "page": 11 }
   ]
 }
 ```
 
-## Troubleshooting
+## How it finds headings
 
-- Scanned/image-only PDFs are not supported (OCR not implemented)
-- Works best with digital/text-based PDFs
-- Ensure Docker volumes are mounted correctly and paths are absolute
+A PDF holds letters with position, size and font, but no headings. The engine measures which size, weight and font the running text has. Lines that are larger, bolder or set apart, or that carry a number such as 3.1, become candidates. Page headers, tables, captions, contents pages and glossaries are taken out. The level comes from the numbering where it runs through the document, and from the size elsewhere. It reads two columns, and Hindi and Japanese too.
+
+## How well it works
+
+Compared with the bookmarks that the authors put into their files, 2026-12-31:
+
+| Documents | Headings | Found | Found with the right level | Reported headings that are bookmarks |
+| :--- | ---: | ---: | ---: | ---: |
+| 8 it had never seen, first run | 706 | 95% | 94% | 74% |
+| The same 8 after two more rules | 706 | 98% | 96% | 79% |
+| 25 used to write the rules | 1452 | 98% | 97% | 80% |
+
+The first row is the one to expect for a new document. The last column counts headings without a bookmark, such as Abstract, as wrong, and also real mistakes, such as a line of a title page. `python scripts/score.py --real held-out` and `--real dev` load the documents and print the result for each one.
+
+## Speed and memory
+
+50 pages take 0.7 to 1.9 seconds and at most 27 MB of memory. That is the median of five runs for each of ten kinds of generated PDF, with the start of the container, on a laptop with an Intel i7-12700H on 2026-12-31. The container had 200 MB, four processors and no network. The slowest single run took 2.5 seconds, the hackathon allowed 10. `python scripts/benchmark.py` repeats it.
+
+## Tests
+
+```bash
+pip install ".[dev,page]"
+playwright install chromium
+python scripts/build_site.py
+IMAGE=pdf-outline pytest
+```
+
+## What it can't do
+
+- Text in pictures is not recognized, so a scan gives no outline.
+- Text that stands on its side is skipped.
+- A heading that looks like the running text and has no number is not found.
+
+[Section ranking](https://github.com/Krrish41/adobe_1b) builds on this package and finds the sections in a set of PDFs that help with a task.
 
 ## License
 
-This project is provided as-is for educational and prototyping purposes. Feel free to modify and extend.
+[MIT](LICENSE). The web page also contains Pyodide (MPL-2.0), pypdfium2 with PDFium (BSD-3-Clause, Apache-2.0) and the font Source Sans 3 (OFL-1.1). NIST SP 800-207 is a sample document.

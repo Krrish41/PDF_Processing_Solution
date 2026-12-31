@@ -14,7 +14,7 @@ NUMBERED = re.compile(
     r"|([A-Z])[.):])"  # B.
     r"(?:\s+|(?<=[—–]))\S"
 )
-CAPTION = re.compile(r"(figure|fig\.|table|listing|algorithm|exhibit|图|図|表|चित्र|तालिका)\s*\d", re.IGNORECASE)
+CAPTION = re.compile(r"(figure|fig\.|table|listing|algorithm|exhibit|图|図|表|चित्र|तालिका)\s*([A-Z][-–.]?)?\d", re.IGNORECASE)
 CONTENTS = re.compile(r"(table of )?contents$|目次$|विषय.?सूची$", re.IGNORECASE)
 BULLET = re.compile(r"[•●○◦▪■□–—*·\-]\s")
 LEADER = re.compile(r"(\.\s?){4,}\s*[\divxlc]+\s*$|…+\s*\d+\s*$")
@@ -326,14 +326,25 @@ def _numbered_in_text_style(blocks, body):
 
 def _without_text_styles(candidates, blocks, labels):
     """Drop styles that are mostly used for running text, such as a large introduction."""
+    text = [block for block in blocks if not block.first.neighbours and block.text not in labels]
     total, as_heading = Counter(), Counter()
-    for block in blocks:
-        if not block.first.neighbours and block.text not in labels:
-            total[_style(block)] += len(block.text)
-    for block in candidates:
-        as_heading[_style(block)] += len(block.text)
-    return [block for block in candidates if as_heading[_style(block)] >= 0.4 * total[_style(block)]]
+    for counter, group in ((total, text), (as_heading, candidates)):
+        for block in group:
+            counter[_style(block)] += len(block.text)
+            if block.text.isupper():
+                counter["capitals", _style(block)] += len(block.text)
 
+    def for_headings(use):
+        return as_heading[use] >= 0.4 * total[use]
+
+    def is_set_apart(block):
+        """Small capitals and numbered capitals count even if running text has the same size and font."""
+        return block.first.small_capitals or (block.text.isupper() and _label(block.text))
+
+    return [
+        block for block in candidates
+        if for_headings(_style(block)) or (is_set_apart(block) and for_headings(("capitals", _style(block))))
+    ]
 
 def _without_cover_text(candidates, blocks, body):
     """Drop author, address, date and publisher from the pages before the text."""

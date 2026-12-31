@@ -3,7 +3,9 @@
 python scripts/score.py                      the generated documents
 python scripts/score.py --real dev           public documents, against the bookmarks of their authors or, for
                                              three papers in two columns, against hand-made labels
-python scripts/score.py --real held-out      the same for documents that were not used while writing the rules
+python scripts/score.py --real held-out      the same for documents that were chosen after the rules were written.
+                                             The first look at them was with the rules of commit e763f92. Two
+                                             rules came later, for small capitals and for captions such as D-1.
 Add --verbose for each heading that is missing or too much.
 """
 
@@ -127,6 +129,44 @@ REAL = {
             "9a456a07ad346e3372f9867d346f69f5b0f68b4c65f060aca0b8a13fa9d98e83",
         ),
     },
+    "held-out": {
+        "NIST SP 800-37r2": (
+            "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-37r2.pdf",
+            "4f75e1136bb905a654f1bcd9eefefb4108f47597276ee5eec0688f6d96f6a01d",
+        ),
+        "NIST SP 800-30r1": (
+            "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-30r1.pdf",
+            "f214087f0bdb35932a28c16eb93932a33c67a6edfb5e6f1638866bd201c98e04",
+        ),
+        "NIST FIPS 205": (
+            "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf",
+            "8ef34228276f3386d23cb0da8c14592b8cfb0db3358016bba64df7a004f8d13d",
+        ),
+        "NIST SP 800-63B-4": (
+            "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63B-4.pdf",
+            "d9ab89576b5ae2cfb3ba37781110788dea27a85a5079496dbfc1a79834670afd",
+        ),
+        "RFC 9000": (
+            "https://www.rfc-editor.org/rfc/rfc9000.pdf",
+            "24f411581702fea968f554264a629a80aa5a03a2a959733063391575256edcc7",
+        ),
+        "RFC 9420": (
+            "https://www.rfc-editor.org/rfc/rfc9420.pdf",
+            "48ce2af8fb34c3c3b4f68599a64ebcb63c742c3966cc34b7c2d506303038e5a0",
+        ),
+        "arXiv 2307.09288v2": (
+            "https://arxiv.org/pdf/2307.09288v2",
+            "1df284ce95f783002074bfe8f21d47c646b396ceb1736ea3ec0ea212fc070d91",
+        ),
+        "arXiv 2303.18223v16": (
+            "https://arxiv.org/pdf/2303.18223v16",
+            "641410ae1454ff9f849ac430b41a57f0772cca7079ac5fbaf0c2d35df450e4a7",
+        ),
+        "arXiv 2010.11929v2": (
+            "https://arxiv.org/pdf/2010.11929v2",
+            "8ce7b83971a14508ca711a27c875c9b6914c4f6767cf3150fb1ca6c07aa056d6",
+        ),
+    },
 }
 
 
@@ -201,7 +241,11 @@ def main():
         labels = json.loads((Path(__file__).parent / "hand-labels.json").read_text(encoding="utf-8"))
         for name, (url, digest) in REAL[options.real].items():
             path = download(name, url, digest)
-            documents.append((name, path, labels.get(name) or bookmarks(path), None))
+            expected = labels.get(name) or bookmarks(path)
+            if sum(len(heading["text"]) > 200 for heading in expected) > 0.1 * len(expected):
+                print(f"{name}: not counted, its bookmarks hold whole paragraphs")
+                continue
+            documents.append((name, path, expected, None))
     else:
         for name, make in KINDS.items():
             content, expected = make(options.pages)

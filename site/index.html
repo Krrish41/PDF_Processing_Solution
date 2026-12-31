@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>PDF outline: the headings of a PDF with level and page</title>
+  <meta name="description" content="Open a PDF and get its title and headings with level and page number. It is read in the browser and not uploaded.">
+  <meta property="og:title" content="PDF outline">
+  <meta property="og:description" content="The headings of a PDF with level and page number, read in the browser.">
+  <meta property="og:image" content="https://krrish41.github.io/PDF_Processing_Solution/preview.png">
+  <meta property="og:url" content="https://krrish41.github.io/PDF_Processing_Solution/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="name" href="./">PDF outline</a>
+    <nav><a href="https://github.com/Krrish41/adobe_1b">Section ranking</a></nav>
+  </header>
+
+  <main>
+    <section id="start" class="start">
+      <div class="intro">
+        <h1>The headings of a PDF, as an outline</h1>
+        <p>Open a PDF and get its title and headings with level and page number, also if the file has no bookmarks. It is read in this browser and not uploaded.</p>
+
+        <p id="problem" class="problem" role="alert" hidden></p>
+
+        <form id="password-form" class="password" hidden>
+          <label for="password">Password for <span id="locked-name"></span></label>
+          <div class="row">
+            <input id="password" type="password" autocomplete="off" required>
+            <button class="main">Open the PDF</button>
+          </div>
+        </form>
+
+        <div id="drop" class="drop">
+          <input id="file" type="file" accept="application/pdf,.pdf" class="unseen">
+          <label for="file" class="main">Choose a PDF</label>
+          <span>or drop it here</span>
+        </div>
+
+        <h2>Samples</h2>
+        <ul class="samples">
+          <li><a href="#nist-sp-800-207">Zero Trust Architecture</a><span>NIST SP 800-207, 59 pages</span></li>
+          <li><a href="#two-columns">Two columns</a><span>made by a script, 8 pages</span></li>
+          <li><a href="#hindi">Hindi report</a><span>made by a script, 6 pages</span></li>
+          <li><a href="#encrypted">Encrypted report</a><span>password: wells</span></li>
+          <li><a href="#scanned">Scan without text</a><span>shows what doesn't work</span></li>
+        </ul>
+      </div>
+      <figure class="desk">
+        <a href="#nist-sp-800-207"><img src="preview.png" width="918" height="1188" alt="A page of a NIST report. The headings 3.1 and 3.1.1 are marked in yellow."></a>
+        <figcaption>Page 20 of NIST SP 800-207, marked by the engine</figcaption>
+      </figure>
+    </section>
+
+    <section id="reading" class="reading" hidden>
+      <p id="reading-text" role="status"></p>
+      <progress id="reading-bar" aria-labelledby="reading-text"></progress>
+      <button id="cancel" class="plain">Cancel</button>
+    </section>
+
+    <section id="result" class="result" hidden>
+      <div class="summary">
+        <div>
+          <h1 id="file-name" tabindex="-1"></h1>
+          <p id="facts"></p>
+          <p id="note" hidden></p>
+        </div>
+        <div class="row">
+          <button id="download" class="main">Download JSON</button>
+          <button id="copy" class="plain">Copy JSON</button>
+          <button id="another" class="plain">Open another PDF</button>
+        </div>
+      </div>
+      <div class="views">
+        <nav id="outline-view" class="outline" aria-label="Outline">
+          <p id="document-title" class="document-title"></p>
+          <ol id="outline"></ol>
+        </nav>
+        <div id="page-view" class="desk page-view">
+          <div class="pages">
+            <button id="previous" class="plain">Previous</button>
+            <p id="page-number" role="status"></p>
+            <button id="next" class="plain">Next</button>
+          </div>
+          <div id="sheet" class="sheet"><canvas id="canvas" role="img"></canvas></div>
+          <a class="back" href="#outline-view">Back to the outline</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="about" class="about">
+      <div>
+        <h2>How it finds headings</h2>
+        <p>A PDF holds letters with a position, a size and a font, but no headings. The engine first measures which size, weight and font the running text has. A line that is larger, bolder or set apart, or that carries a number such as 3.1, becomes a candidate. Page headers, tables, captions, contents pages and glossaries are taken out. The level comes from the numbering where it runs through the document, and from the size elsewhere.</p>
+      </div>
+      <div>
+        <h2>How often it is right</h2>
+        <p>In a first test with eight long documents it had never seen, it found 95 of 100 bookmarked headings, 94 of them with the right level. Of the headings it reported, 74 of 100 are bookmarks. The others are headings without a bookmark, such as Abstract or Keywords, and mistakes, such as captions of tables. <a href="https://github.com/Krrish41/PDF_Processing_Solution#how-well-it-works">All numbers and the script</a></p>
+      </div>
+      <div>
+        <h2>What it can't do</h2>
+        <p>It doesn't recognize text in pictures, so a scan gives no outline. Text that stands on its side is skipped.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bar"><span>PDF outline</span><a href="https://github.com/Krrish41/PDF_Processing_Solution">Code on GitHub</a></footer>
+</body>
+</html>

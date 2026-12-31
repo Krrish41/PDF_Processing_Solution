@@ -62,7 +62,7 @@ def main():
     finally:
         page_file.unlink()
     expected = {"title": TITLE, "headings": headings}
-    (TARGET / "hindi.expected.json").write_text(json.dumps(expected, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (TARGET / "hindi.expected.json").write_text(json.dumps(expected, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ class Line:
     x1: float
     baseline: float  # distance from the top of the page, in points
     neighbours: int = 0  # other pieces of text on the same height, as in a table row
+    small_capitals: bool = False
 
 
 @dataclass(slots=True)
@@ -272,8 +273,14 @@ def _line(piece, page):
         weights[key] = weights.get(key, 0) + 1
         bold += style.bold
     size, font = max(weights, key=weights.get)
+    small_capitals = False
     # PDFium gives letters outside the basic plane, such as mathematical ones, as two halves.
     text = "".join(piece.chars).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if text.isupper():
+        # In small capitals only the first letters of the words have the real size.
+        largest = max(each for (each, _), count in weights.items() if count >= 0.08 * len(piece.styles))
+        small_capitals = largest > 1.1 * size
+        size = largest
     return Line(
         page=page,
         text=text,
@@ -283,6 +290,7 @@ def _line(piece, page):
         x0=piece.x0,
         x1=piece.x1,
         baseline=piece.baseline,
+        small_capitals=small_capitals,
     )
 
 

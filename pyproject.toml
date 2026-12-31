@@ -13,6 +13,7 @@ dependencies = ["pypdfium2==5.16.1"]
 
 [project.optional-dependencies]
 dev = ["pillow>=12", "pytest>=9", "reportlab>=5"]
+page = ["playwright>=1.66"]
 
 [project.scripts]
 pdf-outline = "pdf_outline.cli:main"
