@@ -36,6 +36,7 @@ def read(data, password, report):
         "boxes": found.boxes,
         "pages": found.pages,
         "pagesWithoutText": found.pages_without_text,
+        "sizes": [[page.width, page.height] for page in pages],
     })
 
 

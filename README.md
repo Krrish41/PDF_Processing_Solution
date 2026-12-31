@@ -4,7 +4,7 @@ Finds the title and the headings of a PDF, with level and page number, also if t
 
 **[Open a PDF in the browser](https://krrish41.github.io/PDF_Processing_Solution/)**. The page reads it on your computer and uploads nothing.
 
-![Left the outline of a NIST report, right its page 20 with the headings 3.1 and 3.1.1 marked in yellow](docs/page.png)
+![A page of a NIST guide under a strip of light. Its headings are cut out and fly into the outline on the right](docs/page.jpg)
 
 It is for everyone who searches, splits or indexes PDFs and needs their structure. It began as an entry for round 1A of the Adobe India Hackathon 2025. The engine was written anew in December 2026.
 
@@ -50,6 +50,8 @@ Compared with the bookmarks that the authors put into their files, 2026-12-31:
 | The same 8 after two more rules | 706 | 98% | 96% | 79% |
 | 25 used to write the rules | 1452 | 98% | 97% | 80% |
 
+![The first row as strips of paper, one for each heading: 672 yellow ones were found, 34 hollow ones were missed](docs/first-test.jpg)
+
 The first row is the one to expect for a new document. The last column counts headings without a bookmark, such as Abstract, as wrong, and also real mistakes, such as a line of a title page. `python scripts/score.py --real held-out` and `--real dev` load the documents and print the result for each one.
 
 ## Speed and memory
@@ -75,4 +77,4 @@ IMAGE=pdf-outline pytest
 
 ## License
 
-[MIT](LICENSE). The web page also contains Pyodide (MPL-2.0), pypdfium2 with PDFium (BSD-3-Clause, Apache-2.0) and the font Source Sans 3 (OFL-1.1). NIST SP 800-207 is a sample document.
+[MIT](LICENSE). The web page also contains Pyodide (MPL-2.0), pypdfium2 with PDFium (BSD-3-Clause, Apache-2.0), three.js (MIT) and the fonts Source Sans 3 and Archivo (OFL-1.1). NIST SP 800-207 is a sample document.

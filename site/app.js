@@ -1,5 +1,10 @@
+import { Desk } from "./desk.js";
+import { FlatDesk } from "./flat-desk.js";
+import { Proof } from "./proof.js";
+
+const GUIDE = "nist-sp-800-207"; // the document of the start page, read when the page was built
 const SAMPLES = {
-  "nist-sp-800-207": "NIST SP 800-207, Zero Trust Architecture.pdf",
+  [GUIDE]: "NIST SP 800-207, Zero Trust Architecture.pdf",
   "two-columns": "two-columns.pdf",
   hindi: "hindi.pdf",
   encrypted: "encrypted.pdf",
@@ -11,18 +16,28 @@ const PROBLEMS = {
   engine: (name, text) => `The PDF reader could not be loaded: ${text}. Check the connection and reload the page.`,
   sample: (name) => `${name} could not be loaded. Check the connection and open it again.`,
 };
+const LONG_WAIT = 60_000;
+const LONGEST_SHOW = 40; // pages of an own PDF that pass under the light, the others are only listed
 
 const element = (id) => document.getElementById(id);
-const views = ["start", "reading", "result"];
+const count = (number, noun) => `${number.toLocaleString("en")} ${noun}${number === 1 ? "" : "s"}`;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const wide = matchMedia("(min-width: 1024px)");
 
-let worker, waiting, nextId, engineReady, engineFailure;
-let current = null; // the open document: name, bytes, answer, selected heading, page
+let worker, waiting, nextId, engineLoaded, engineReady, engineFailure;
+let current = null; // the open document: name, answer, pages, picture(), selected heading, page
 let locked = null; // name and bytes of a PDF that waits for its password
+let guide = null;
+let desk = null;
+let searching = false; // the light goes over an empty sheet
+
+// The reader: Python in a worker. It is 10 MB, so it is only loaded when somebody comes near the button or brings a file.
 
 function startEngine() {
   worker?.terminate();
   waiting = new Map();
   nextId = 1;
+  engineLoaded = false;
   engineReady = false;
   engineFailure = null;
   worker = new Worker("worker.js", { type: "module" });
@@ -31,6 +46,10 @@ function startEngine() {
     if (data.type === "answer") {
       waiting.get(data.id)?.resolve(data.answer);
       waiting.delete(data.id);
+    }
+    if (data.type === "loaded") {
+      engineLoaded = true;
+      if (current?.bytes && !current.answer) showReading("Starting the PDF reader");
     }
     if (data.type === "ready") {
       engineReady = true;
@@ -48,6 +67,7 @@ function stopWaiting(text) {
 }
 
 function ask(message, progress) {
+  if (!worker) startEngine();
   if (engineFailure) return Promise.resolve(engineFailure);
   return new Promise((resolve) => {
     const id = nextId++;
@@ -56,18 +76,16 @@ function ask(message, progress) {
   });
 }
 
-function show(view) {
-  for (const name of views) element(name).hidden = name !== view;
-  element("about").hidden = view !== "start";
+// What the left side shows
+
+function show(state) {
+  for (const name of ["start", "reading", "result"]) element(name).hidden = name !== state;
+  document.body.dataset.state = state;
 }
 
-function showStart(problem = "") {
-  current = null;
+function showProblem(problem) {
   element("problem").textContent = problem;
   element("problem").hidden = !problem;
-  element("password-form").hidden = true;
-  element("file").value = "";
-  show("start");
 }
 
 function showReading(text, done, all) {
@@ -82,8 +100,16 @@ function showReading(text, done, all) {
   show("reading");
 }
 
+function backToStart(problem = "") {
+  element("file").value = "";
+  element("password-form").hidden = true;
+  showProblem(problem);
+  show("start");
+  if (current?.name !== guide.name) openGuide(false);
+}
+
 function askForPassword(name, bytes, wrong) {
-  showStart(wrong ? `This password doesn't open ${name}.` : "");
+  backToStart(wrong ? `This password doesn't open ${name}.` : "");
   locked = { name, bytes };
   element("locked-name").textContent = name;
   element("password").value = "";
@@ -91,21 +117,41 @@ function askForPassword(name, bytes, wrong) {
   element("password").focus();
 }
 
+// Opening
+
+function emptyDesk() {
+  if (!searching) desk.search();
+  searching = true;
+  listOutline([], "");
+  window.scrollTo(0, 0);
+}
+
 async function read(name, bytes, password = "") {
   const job = { name, bytes };
   current = job;
-  showReading(engineReady ? `Reading ${name}` : "Loading the PDF reader, about 9 MB");
+  emptyDesk();
+  if (!worker) startEngine();
+  showReading(engineReady ? `Reading ${name}` : engineLoaded ? "Starting the PDF reader" : "Loading the PDF reader, about 10 MB");
+  element("slow").hidden = true;
+  setTimeout(() => { if (current === job && !job.answer) element("slow").hidden = false; }, LONG_WAIT);
   const answer = await ask({ type: "read", bytes, password }, (done, all) => {
     if (current === job) showReading(`Reading ${name}, page ${done} of ${all}`, done, all);
   });
   if (current !== job) return;
+  job.answer = answer;
   if (answer.problem === "password") return askForPassword(name, bytes, Boolean(password));
   if (answer.problem) {
     if (answer.problem === "crashed") startEngine();
-    return showStart(PROBLEMS[answer.problem](name, answer.text));
+    return backToStart(PROBLEMS[answer.problem](name, answer.text));
   }
-  current = { ...job, answer, heading: null, page: 1 };
-  showResult();
+  element("file-name").textContent = name;
+  element("facts").textContent = `${count(answer.pages, "page")}, ${count(answer.json.outline.length, "heading")}, read in ${answer.seconds < 0.1 ? "less than 0.1" : answer.seconds.toFixed(1)} s`;
+  const note = noteAbout(answer);
+  element("note").textContent = note;
+  element("note").hidden = !note;
+  show("result");
+  element("file-name").focus({ preventScroll: true });
+  open({ name, answer, picture: drawnByReader() });
 }
 
 async function openFile(file) {
@@ -118,21 +164,80 @@ async function openSample(key) {
   const name = SAMPLES[key];
   const job = {};
   current = job;
+  emptyDesk();
   showReading(`Loading ${name}`);
   const response = await fetch(`samples/${key}.pdf`).catch(() => null);
   if (current !== job) return;
-  if (!response?.ok) return showStart(PROBLEMS.sample(name));
+  if (!response?.ok) return backToStart(PROBLEMS.sample(name));
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (current === job) read(name, bytes);
 }
 
 function openFromAddress() {
   const key = location.hash.slice(1);
-  if (Object.hasOwn(SAMPLES, key)) openSample(key);
-  else if (!key) showStart();
+  if (key === GUIDE) openGuide(true);
+  else if (Object.hasOwn(SAMPLES, key)) openSample(key);
+  else if (!key) backToStart();
 }
 
-const count = (number, noun) => `${number.toLocaleString("en")} ${noun}${number === 1 ? "" : "s"}`;
+/** Pictures of the pages of the PDF that the reader has open. */
+function drawnByReader() {
+  const kept = new Map();
+  return (number, width = 640) => {
+    const key = `${number} ${width}`;
+    if (!kept.has(key)) {
+      kept.set(key, ask({ type: "draw", page: number, width }).then(async (drawn) => {
+        if (drawn.problem) return null;
+        const pixels = new Uint8ClampedArray(drawn.pixels.buffer, drawn.pixels.byteOffset, drawn.pixels.length);
+        return { source: await createImageBitmap(new ImageData(pixels, drawn.pixelWidth, drawn.pixelHeight)) };
+      }));
+      if (kept.size > 12) kept.delete(kept.keys().next().value);
+    }
+    return kept.get(key);
+  };
+}
+
+async function loadPicture(address) {
+  const response = await fetch(address);
+  if (!response.ok) throw new Error(`${address}: ${response.status}`);
+  return createImageBitmap(await response.blob());
+}
+
+/** Pictures of the guide: one page is there in full size, the others lie on three large sheets. */
+function savedPictures({ opening, atlas, first }) {
+  const sheets = new Map([["show/opening.webp", first]]);
+  const get = (address) => {
+    if (!sheets.has(address)) sheets.set(address, loadPicture(address));
+    return sheets.get(address);
+  };
+  let reader = null;
+  return async (number, width) => {
+    if (number === opening) return { source: await get("show/opening.webp") };
+    if (width) {
+      reader ??= fetch(`samples/${GUIDE}.pdf`)
+        .then((response) => response.arrayBuffer())
+        .then((bytes) => ask({ type: "read", bytes: new Uint8Array(bytes), password: "" }))
+        .then((answer) => (answer.problem ? null : drawnByReader()));
+      const draw = await reader;
+      return draw && draw(number, width);
+    }
+    const index = number - 1;
+    const each = atlas.columns * atlas.rows;
+    const place = index % each;
+    return {
+      source: await get(`show/pages-${Math.floor(index / each)}.webp`),
+      cell: [(place % atlas.columns) / atlas.columns, Math.floor(place / atlas.columns) / atlas.rows, 1 / atlas.columns, 1 / atlas.rows],
+    };
+  };
+}
+
+function openGuide(play) {
+  element("password-form").hidden = true;
+  show("start");
+  return open({ ...guide, picture: guide.picture ??= savedPictures(guide) }, play);
+}
+
+// The outline
 
 function pageRanges(numbers) {
   const ranges = [];
@@ -154,86 +259,203 @@ function noteAbout({ json, pages, pagesWithoutText }) {
   return notes.join(" ");
 }
 
-function showResult() {
-  const { name, answer } = current;
-  const { title, outline } = answer.json;
-  element("file-name").textContent = name;
-  element("facts").textContent = `${count(answer.pages, "page")}, ${count(outline.length, "heading")}, read in ${answer.seconds.toFixed(1)} s`;
-  const note = noteAbout(answer);
-  element("note").textContent = note;
-  element("note").hidden = !note;
+function listOutline(headings, title) {
   element("document-title").textContent = title;
   element("document-title").hidden = !title;
-  element("outline-view").hidden = !title && !outline.length;
+  element("outline-view").hidden = !title && !headings.length;
   element("copy").textContent = "Copy JSON";
-  element("outline").replaceChildren(...outline.map((heading, index) => {
+  element("outline").replaceChildren(...headings.map((heading) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
     const text = document.createElement("span");
     const page = document.createElement("span");
-    item.className = heading.level.toLowerCase();
+    item.className = `${heading.level.toLowerCase()} waiting`;
     text.textContent = heading.text;
-    page.textContent = heading.page;
+    page.textContent = heading.number;
     page.className = "page";
     button.append(text, page);
-    button.addEventListener("click", () => selectHeading(index, true));
+    button.addEventListener("click", () => selectHeading(heading));
+    button.addEventListener("pointerenter", () => { if (current.page === heading.number && !current.playing) desk.raise(heading); });
     item.append(button);
+    heading.item = item;
+    heading.label = text;
     return item;
   }));
-  show("result");
-  window.scrollTo(0, 0);
-  element("file-name").focus({ preventScroll: true });
-  if (outline.length) selectHeading(0, false);
-  else showPage(1);
+  element("outline").scrollTop = 0;
 }
 
-function selectHeading(index, byHand) {
-  current.heading = index;
-  for (const [number, item] of [...element("outline").children].entries()) {
-    item.firstChild.toggleAttribute("aria-current", number === index);
-  }
-  showPage(current.answer.json.outline[index].page);
-  const besideEachOther = matchMedia("(min-width: 900px)").matches;
-  if (byHand && !besideEachOther) element("page-view").scrollIntoView();
+function countLanded() {
+  const { landed, headings, answer, playing } = current;
+  element("count").textContent = playing ? `${landed} of ${count(headings.length, "heading")}` : `${count(headings.length, "heading")} on ${count(answer.pages, "page")}`;
 }
 
-async function showPage(number) {
+function land(heading) {
+  if (!heading.item.classList.contains("waiting")) return;
+  heading.item.classList.remove("waiting");
+  if (current.playing) heading.item.classList.add("fresh");
+  current.landed++;
+  countLanded();
+}
+
+/** Keep the entries of the page under the light in view. */
+function followOutline(heading) {
+  const list = element("outline");
+  current.scrollTo = Math.max(0, heading.item.offsetTop - list.clientHeight * 0.55);
+  if (current.following) return;
   const job = current;
+  job.following = true;
+  let last = performance.now();
+  const step = (now) => {
+    if (current !== job || !job.playing) return;
+    list.scrollTop += (job.scrollTo - list.scrollTop) * (1 - Math.exp(-(now - last) / 90));
+    last = now;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/** Mark the entries of the page that lies on the desk, and bring them into view. */
+function showEntries(number, near) {
+  const list = element("outline");
+  const here = current.headings.filter((heading) => heading.number === number);
+  for (const item of list.querySelectorAll(".here")) item.classList.remove("here");
+  for (const { item } of here) item.classList.add("here");
+  const item = (near ?? here[0])?.item;
+  if (!item || (item.offsetTop > list.scrollTop + 24 && item.offsetTop + item.offsetHeight < list.scrollTop + list.clientHeight - 24)) return;
+  list.scrollTo({ top: item.offsetTop - list.clientHeight * 0.3, behavior: still.matches ? "auto" : "smooth" });
+}
+
+/** Where a heading lands: its entry on the screen, at the edge of the list if that is still scrolling. */
+function landingOf(heading) {
+  const list = element("outline").getBoundingClientRect();
+  const box = heading.label.getBoundingClientRect();
+  const top = Math.min(list.bottom - box.height, Math.max(list.top, box.top));
+  return { left: box.left, top, width: box.width, height: box.height };
+}
+
+// The desk
+
+async function open({ name, answer, picture, opening, lines }, play = true) {
+  const headings = answer.json.outline.map(({ level, text, page }, index) => ({ level, text, number: page, box: answer.boxes[index] }));
+  const pages = answer.sizes.map(([width, height], index) => ({ number: index + 1, size: [(width || 612) / 100, (height || 792) / 100], headings: [] }));
+  for (const heading of headings) pages[heading.number - 1].headings.push(heading);
+  const job = { name, answer, picture, headings, pages, landed: 0, playing: false, page: null };
+  current = job;
+  searching = false;
+  listOutline(headings, answer.json.title);
+  const used = pages.filter((page) => page.headings.length);
+  const most = Math.min(3, Math.max(0, ...used.map((page) => page.headings.length)));
+  const first = opening ? pages[opening - 1] : used.find((page) => page.headings.length >= most) ?? pages[0];
+  job.opening = first;
+  desk.setLines([]);
+  element("again").hidden = true;
+  if (play && !still.matches && !desk.still && headings.length) {
+    job.playing = true;
+    countLanded();
+    element("page-number").textContent = "";
+    const queue = opening ? used : [first, ...used.filter((page) => page !== first).slice(0, LONGEST_SHOW)];
+    desk.size = first.size;
+    const finished = await desk.play({
+      pages: queue,
+      opening: first,
+      picture: (number) => picture(number),
+      landing: landingOf,
+      landed: land,
+      turned: (number) => {
+        job.page = number;
+        element("page-number").textContent = `Page ${number} of ${answer.pages}`;
+        followOutline(pages[number - 1].headings[0]);
+      },
+    });
+    if (!finished || current !== job) return;
+  }
+  finish(job);
+  job.lines = lines;
+  await showPage(first.number, null);
+  if (lines && current === job) desk.setLines(lines);
+  relieve();
+}
+
+/** End the show: everything that is still on its way has landed. */
+function finish(job) {
+  job.playing = false;
+  job.headings.forEach(land);
+  countLanded();
+  element("again").hidden = !job.headings.length || desk.still;
+}
+
+function selectHeading(heading) {
+  const job = current;
+  const other = job.playing || job.page !== heading.number;
+  if (job.playing) finish(job);
+  job.heading = heading;
+  for (const { item } of job.headings) item.firstChild.toggleAttribute("aria-current", item === heading.item);
+  if (other) showPage(heading.number, heading);
+  else desk.raise(heading);
+  if (!wide.matches) element("view").scrollIntoView();
+}
+
+async function showPage(number, heading) {
+  const job = current;
+  if (job.playing) finish(job);
   job.page = number;
   element("page-number").textContent = `Page ${number} of ${job.answer.pages}`;
   element("previous").disabled = number === 1;
-  element("next").disabled = number === job.answer.pages;
-  const width = Math.round(element("sheet").clientWidth * Math.min(devicePixelRatio, 2));
-  const drawn = await ask({ type: "draw", page: number, width });
+  element("next").disabled = number === job.pages.length;
+  element("stage").removeAttribute("data-page");
+  showEntries(number, heading);
+  const page = job.pages[number - 1];
+  const picture = await job.picture(number);
   if (current !== job || job.page !== number) return;
-  if (drawn.problem) {
+  if (!picture) {
     element("page-number").textContent = `Page ${number} could not be drawn`;
     return;
   }
-  const canvas = element("canvas");
-  canvas.width = drawn.pixelWidth;
-  canvas.height = drawn.pixelHeight;
-  canvas.setAttribute("aria-label", `Page ${number}`);
-  const pixels = new Uint8ClampedArray(drawn.pixels.buffer, drawn.pixels.byteOffset, drawn.pixels.length);
-  canvas.getContext("2d").putImageData(new ImageData(pixels, drawn.pixelWidth, drawn.pixelHeight), 0, 0);
-  markHeadings(job, number, drawn);
+  desk.show(page, picture).then(() => { if (heading) desk.raise(heading); });
+  if (number !== job.opening.number) desk.setLines([]);
+  else if (job.lines) desk.setLines(job.lines);
+  element("stage").dataset.page = number;
+  if (job.lines && number === job.opening.number) return;
+  const sharp = await job.picture(number, 1500);
+  if (current === job && job.page === number && sharp) desk.sharpen(sharp);
 }
 
-function markHeadings(job, number, { pointWidth, pointHeight }) {
-  for (const old of element("sheet").querySelectorAll(".mark")) old.remove();
-  job.answer.json.outline.forEach((heading, index) => {
-    if (heading.page !== number) return;
-    const [left, top, right, bottom] = job.answer.boxes[index];
-    const mark = document.createElement("span");
-    mark.className = "mark";
-    mark.toggleAttribute("data-selected", index === job.heading);
-    mark.style.left = `${(100 * left) / pointWidth}%`;
-    mark.style.top = `${(100 * top) / pointHeight}%`;
-    mark.style.width = `${(100 * (right - left)) / pointWidth}%`;
-    mark.style.height = `${(100 * (bottom - top)) / pointHeight}%`;
-    element("sheet").append(mark);
-  });
+// The relief: scrolling lays the sheet down and lifts its lines
+
+function relieve() {
+  const stage = element("stage");
+  const room = stage.offsetHeight - innerHeight;
+  const share = room > 10 && document.body.dataset.state === "start" ? Math.min(1, Math.max(0, (scrollY - stage.offsetTop) / room / 0.86)) : 0;
+  const early = Math.max(0, 1 - share * 5);
+  const late = Math.min(1, Math.max(0, share * 5 - 2));
+  for (const [id, shown, way] of [["headline", early, -4], ["front", early, 0], ["relief", late, 5]]) {
+    element(id).style.opacity = shown;
+    element(id).style.transform = `translateY(${still.matches ? 0 : (1 - shown) * way}rem)`;
+  }
+  element("view").toggleAttribute("data-relief", share > 0.3);
+  if (share > 0.03 && current?.lines === undefined && current?.playing) {
+    finish(current);
+    current.lines = guide.lines;
+    showPage(current.opening.number, null);
+  } else if (share > 0.03 && current?.lines && current.page !== current.opening.number) {
+    showPage(current.opening.number, null);
+  }
+  desk?.setRelief(share);
 }
+
+function measure(line) {
+  element("measured").replaceChildren();
+  if (!line) {
+    element("measured").textContent = wide.matches ? "Point at a line to see what is measured." : "Touch a line to see what is measured.";
+    return;
+  }
+  const text = document.createElement("strong");
+  text.textContent = line.text;
+  const steps = line.steps.length ? `: ${line.steps.join(", ")}` : "";
+  element("measured").append(text, ` ${line.font}, ${line.size} pt${steps}. ${line.verdict}`);
+}
+
+// Buttons
 
 const jsonText = () => JSON.stringify(current.answer.json, null, 2);
 
@@ -255,30 +477,61 @@ async function copy() {
   setTimeout(() => { element("copy").textContent = "Copy JSON"; }, 2000);
 }
 
-function backToStart() {
+function leaveResult() {
   if (location.hash) history.pushState(null, "", location.pathname);
-  showStart();
+  backToStart();
+}
+
+function pointAt(event) {
+  if (!desk || !current?.pages) return;
+  if (element("view").hasAttribute("data-relief")) return measure(desk.lineAt(event.clientX, event.clientY));
+  const at = desk.point(event.clientX, event.clientY);
+  const onSheet = at && !event.target.closest?.(".lead, .outline, .turn, .bar");
+  const heading = onSheet && !current.playing && current.page
+    ? current.pages[current.page - 1].headings.find(({ box: [left, top, right, bottom] }) => at[0] >= left - 4 && at[0] <= right + 4 && at[1] >= top - 6 && at[1] <= bottom + 6)
+    : null;
+  element("view").toggleAttribute("data-over", Boolean(onSheet && !current.playing));
+  if (onSheet && !current.playing) desk.raise(heading ?? current.heading ?? null);
+  return { onSheet, heading };
 }
 
 element("file").addEventListener("change", (event) => openFile(event.target.files[0]));
+for (const sign of ["pointerenter", "pointerdown", "focusin"]) {
+  document.querySelector(".lead").addEventListener(sign, () => { if (!worker) startEngine(); });
+}
 element("password-form").addEventListener("submit", (event) => {
   event.preventDefault();
   read(locked.name, locked.bytes, element("password").value);
 });
 element("cancel").addEventListener("click", () => {
   startEngine();
-  backToStart();
+  current = null;
+  leaveResult();
 });
-element("another").addEventListener("click", backToStart);
+element("another").addEventListener("click", leaveResult);
 element("download").addEventListener("click", download);
 element("copy").addEventListener("click", copy);
-element("previous").addEventListener("click", () => showPage(current.page - 1));
-element("next").addEventListener("click", () => showPage(current.page + 1));
+element("again").addEventListener("click", () => open({ ...current, opening: current.name === guide.name ? guide.opening : undefined, lines: current.lines }));
+element("previous").addEventListener("click", () => showPage(current.page - 1, null));
+element("next").addEventListener("click", () => showPage(current.page + 1, null));
+element("view").addEventListener("pointermove", pointAt);
+element("view").addEventListener("pointerleave", () => desk?.setZoom(false));
+element("view").addEventListener("click", (event) => {
+  const { onSheet, heading } = pointAt(event) ?? {};
+  if (!onSheet || current.playing) return;
+  if (heading) selectHeading(heading);
+  else desk.setZoom(!desk.zoom?.to);
+});
+addEventListener("scroll", relieve, { passive: true });
+addEventListener("resize", relieve);
 addEventListener("popstate", openFromAddress);
 
 let dragDepth = 0;
-const markDrop = (on) => element("drop").toggleAttribute("data-over", on);
-addEventListener("dragenter", () => markDrop(++dragDepth > 0));
+const markDrop = (on) => document.body.toggleAttribute("data-over", on);
+addEventListener("dragenter", () => {
+  if (!worker) startEngine();
+  markDrop(++dragDepth > 0);
+});
 addEventListener("dragleave", () => markDrop(--dragDepth > 0));
 addEventListener("dragover", (event) => event.preventDefault());
 addEventListener("drop", (event) => {
@@ -288,5 +541,25 @@ addEventListener("drop", (event) => {
   openFile(event.dataTransfer.files[0]);
 });
 
-startEngine();
-openFromAddress();
+function makeDesk() {
+  const hasWebGL = document.createElement("canvas").getContext("webgl2");
+  return hasWebGL ? new Desk(element("desk"), element("place"), still.matches) : new FlatDesk(element("desk"), element("place"));
+}
+
+async function start() {
+  measure(null);
+  desk = makeDesk();
+  const first = loadPicture("show/opening.webp");
+  const response = await fetch(`show/${GUIDE}.json`);
+  guide = { ...(await response.json()), name: SAMPLES[GUIDE], first };
+  if (location.hash.slice(1) in SAMPLES) openFromAddress();
+  else openGuide(true);
+  const documents = await (await fetch("first-look.json")).json();
+  new Proof(element("strips"), documents, still.matches, ({ name, page, text, found }) => {
+    const said = document.createElement("strong");
+    said.textContent = text;
+    element("strip").replaceChildren(said, ` ${name}, page ${page}, ${found ? "found" : "missed"}`);
+  });
+}
+
+start().catch(() => showProblem("The page could not be loaded completely. Check the connection and reload it."));

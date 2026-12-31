@@ -6,7 +6,7 @@ python scripts/score.py --real dev           public documents, against the bookm
 python scripts/score.py --real held-out      the same for documents that were chosen after the rules were written.
                                              The first look at them was with the rules of commit e763f92. Two
                                              rules came later, for small capitals and for captions such as D-1.
-Add --verbose for each heading that is missing or too much.
+Add --verbose for each heading that is missing or too much, and --json FILE to save each expected heading.
 """
 
 import argparse
@@ -234,6 +234,7 @@ def main():
     parser.add_argument("--real", choices=REAL)
     parser.add_argument("--pages", type=int, default=12, help="length of the generated documents")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--json", type=Path, metavar="FILE")
     options = parser.parse_args()
 
     documents = []
@@ -253,6 +254,7 @@ def main():
 
     total = {level: Counter() for level in LEVELS}
     titles = Counter()
+    saved = []
     print(f"{'document':28}{'expected':>9}{'found':>7}{'extra':>7}{'level right':>13}  title")
     with ProcessPoolExecutor(4) as pool:
         outlines = list(pool.map(extract_outline, [source for _, source, _, _ in documents]))
@@ -265,6 +267,11 @@ def main():
         counts, missing, extra = compare(expected, found)
         for level in LEVELS:
             total[level].update(counts[level])
+        saved.append({
+            "name": name,
+            "pages": document.pages,
+            "headings": [[h["page"], int(h["level"][1]), h["text"], int(not any(h is other for other in missing))] for h in expected],
+        })
         whole = sum(counts.values(), Counter())
         verdict = "-"
         if title is not None:
@@ -286,6 +293,8 @@ def main():
     print(f"{'any level':8} {count['expected']:7}{ratio(count['found'], count['right text'] + count['extra']):>11}{ratio(count['found'], count['expected']):>8}")
     if titles:
         print(f"titles: {titles[True]} of {titles.total()} right")
+    if options.json:
+        options.json.write_text(json.dumps(saved, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

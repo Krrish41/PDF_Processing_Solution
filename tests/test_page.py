@@ -3,16 +3,20 @@
 pip install playwright && playwright install chromium
 python scripts/build_site.py && pytest tests/test_page.py
 BROWSER_CHANNEL=msedge takes an installed browser instead of the downloaded one.
+
+Most tests ask for reduced motion, so that nothing has to be waited for. The show has its own tests.
 """
 
 import functools
 import http.server
+import io
 import json
 import os
 import threading
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 import sample_documents
 from pdf_outline import extract_outline
@@ -20,7 +24,21 @@ from pdf_outline import extract_outline
 playwright_api = pytest.importorskip("playwright.sync_api")
 SITE = Path(__file__).parent.parent / "_site"
 pytestmark = pytest.mark.skipif(not SITE.exists(), reason="needs python scripts/build_site.py")
-WAIT = 60_000
+WAIT = 180_000  # Python takes a minute to start on a computer that is busy with other things
+GUIDE = SITE / "samples" / "nist-sp-800-207.pdf"
+# Some headings are in the outline while others are still on their way
+SOME_LANDED = "#outline:has(.fresh):has(.waiting)"
+DONE = "#outline-view:not([hidden]) >> text=/headings? on/"
+# Graphics without a graphics card, the same on every computer. They are slow, and the watchdog would end them.
+SOFTWARE_GRAPHICS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-watchdog"]
+# With them the page rests. The tests of the show pretend that there is a card. They look at the outline and not at the
+# picture, so nothing is drawn: the processor could not keep up. The other tests draw everything.
+PRETEND_A_CARD = """
+    const real = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (key) { return key === 0x9246 ? "A graphics card" : real.call(this, key); };
+    for (const name of ["readPixels", "drawElements", "drawArrays"]) WebGL2RenderingContext.prototype[name] = () => {};
+"""
+FROM_THE_BROWSER = ("GPU stall due to ReadPixels", "glBlitFramebuffer: Blit feedback loop")  # about its own copies, the page calls neither
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -40,83 +58,180 @@ def address():
 @pytest.fixture(scope="module")
 def browser():
     with playwright_api.sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL"))
+        browser = playwright.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL"), args=SOFTWARE_GRAPHICS)
         yield browser
         browser.close()
 
 
 @pytest.fixture
-def page(browser, address):
-    """The start page. Fails the test if the browser reports an error or asks another server for something."""
-    context = browser.new_context(viewport={"width": 1280, "height": 800}, permissions=["clipboard-read", "clipboard-write"])
-    page = context.new_page()
-    page.set_default_timeout(WAIT)
-    problems = []
-    page.on("console", lambda message: problems.append(message.text) if message.type in ("error", "warning") else None)
-    page.on("pageerror", lambda error: problems.append(str(error)))
-    page.on("request", lambda request: None if request.url.startswith((address, "blob:")) else problems.append(request.url))
-    page.goto(address)
-    yield page
-    context.close()
+def open_page(browser, address):
+    """Opens the page. The test fails if the browser reports an error or asks another server for something."""
+    contexts, problems = [], []
+
+    def note(message):
+        if message.type in ("error", "warning") and not any(text in message.text for text in FROM_THE_BROWSER):
+            problems.append(message.text)
+
+    def start(part="", *, size=(1280, 800), motion=False, card=True, script=None):
+        context = browser.new_context(
+            viewport={"width": size[0], "height": size[1]},
+            reduced_motion="no-preference" if motion else "reduce",
+            permissions=["clipboard-read", "clipboard-write"],
+        )
+        contexts.append(context)
+        page = context.new_page()
+        page.set_default_timeout(WAIT)
+        page.on("console", note)
+        page.on("pageerror", lambda error: problems.append(str(error)))
+        page.on("request", lambda request: None if request.url.startswith((address, "blob:")) else problems.append(request.url))
+        for code in ([PRETEND_A_CARD] if motion and card else []) + ([script] if script else []):
+            page.add_init_script(code)
+        page.goto(address + part)
+        return page
+
+    yield start
+    for context in contexts:
+        context.close()
     assert problems == []
+
+
+@pytest.fixture
+def page(open_page):
+    page = open_page()
+    page.wait_for_selector(DONE)
+    return page
 
 
 def choose(page, name, content):
     page.set_input_files("#file", {"name": name, "mimeType": "application/pdf", "buffer": content})
 
 
-def downloaded_json(page):
+def wait_for_result(page, name):
+    page.wait_for_selector(f"#file-name:text('{name}')")
+    page.wait_for_selector("#stage[data-page]")
+
+
+def outline_of(page):
+    page.click("#copy")
+    page.wait_for_selector("text=Copied")
+    return json.loads(page.evaluate("navigator.clipboard.readText()"))
+
+
+def yellow_share(page):
+    """How much of the sheet on the desk is marked."""
+    page.wait_for_timeout(300)
+    picture = Image.open(io.BytesIO(page.screenshot(clip=page.locator("#place").bounding_box()))).convert("RGB")
+    colors = picture.getcolors(maxcolors=picture.width * picture.height)
+    marked = sum(count for count, (red, green, blue) in colors if red > 150 and green > 0.7 * red and blue < 0.5 * red)
+    return marked / (picture.width * picture.height)
+
+
+def test_start_page_shows_what_the_engine_finds_in_the_guide(page):
+    expected = extract_outline(GUIDE).as_json()
+    assert outline_of(page) == expected
+    assert page.locator("#outline li").count() == len(expected["outline"])
     with page.expect_download() as download:
         page.click("#download")
-    return download.value.suggested_filename, json.loads(download.value.path().read_text(encoding="utf-8"))
+    assert download.value.suggested_filename == "NIST SP 800-207, Zero Trust Architecture.json"
+    assert json.loads(download.value.path().read_text(encoding="utf-8")) == expected
+    assert yellow_share(page) > 0.005
 
 
-def test_sample_gives_the_same_outline_as_the_command_line(page):
-    page.click("text=Zero Trust Architecture")
-    page.wait_for_selector(".mark")
-    name, outline = downloaded_json(page)
-    assert name == "NIST SP 800-207, Zero Trust Architecture.json"
-    assert outline == extract_outline(SITE / "samples" / "nist-sp-800-207.pdf").as_json()
-    assert page.locator("#outline li").count() == len(outline["outline"])
+def test_headings_land_one_after_the_other_and_all_arrive(open_page):
+    page = open_page(motion=True)
+    total = len(extract_outline(GUIDE).headings)
+    page.wait_for_selector(SOME_LANDED)
+    page.wait_for_selector(f"text={total} headings on 59 pages")
+    assert page.locator("#outline .waiting").count() == 0
+    page.click("text=Play again")
+    page.wait_for_selector("#outline .waiting", state="attached")
+
+
+def test_page_rests_if_the_processor_has_to_draw(open_page):
+    page = open_page(motion=True, card=False)
+    page.wait_for_selector("#stage[data-page='37']")
+    assert page.locator("#outline .waiting").count() == 0
+    assert page.locator("#again").is_hidden()
+    assert yellow_share(page) > 0.005
+
+
+def test_show_goes_on_in_a_covered_window(open_page):
+    page = open_page(motion=True, script="window.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 1000);")
+    page.wait_for_selector(SOME_LANDED)
+
+
+def test_scrolling_ends_the_show_and_measures_the_lines(open_page):
+    page = open_page(motion=True)
+    page.wait_for_selector("#outline .waiting", state="attached")
+    page.evaluate("scrollTo(0, innerHeight * 1.6)")
+    page.wait_for_selector("#stage[data-page='37']")
+    assert page.locator("#relief h2").is_visible()
+    page.wait_for_timeout(1500)
+    size = page.viewport_size
+    told = set()
+    for x in range(size["width"] // 2, size["width"], 40):
+        for y in range(80, size["height"], 24):
+            page.mouse.move(x, y)
+            told.add(page.inner_text("#measured"))
+    assert any("5.1 Subversion of ZTA Decision Process" in text and "A heading." in text for text in told)
+    assert any("web address" in text for text in told)
 
 
 def test_first_file_waits_for_the_reader_and_says_so(page):
-    address, held = page.url, []
-    page.goto("about:blank")
+    held = []
     page.route("**/engine/python_stdlib.zip", held.append)
-    page.goto(address + "#two-columns")
-    page.wait_for_selector("text=Loading the PDF reader, about 9 MB")
+    choose(page, "report.pdf", sample_documents.numbered_report(3)[0])
+    page.wait_for_selector("text=Loading the PDF reader, about 10 MB")
     while not held:
         page.wait_for_timeout(50)
-    held[0].continue_()
-    page.wait_for_selector(".mark")
+    page.unroute("**/engine/python_stdlib.zip")  # lets it go on
+    page.wait_for_selector("text=Starting the PDF reader")
+    wait_for_result(page, "report.pdf")
 
 
-def test_own_pdf_is_read_and_copied(page):
+def test_own_pdf_is_read_shown_and_copied(page):
     content, expected = sample_documents.numbered_report(12)
     choose(page, "report.pdf", content)
-    page.wait_for_selector(".mark")
-    page.click("#copy")
-    page.wait_for_selector("text=Copied")
-    copied = json.loads(page.evaluate("navigator.clipboard.readText()"))
-    assert copied == expected
+    wait_for_result(page, "report.pdf")
+    assert outline_of(page) == expected
+    assert yellow_share(page) > 0.002
 
 
-def test_click_on_a_heading_shows_it_on_its_page(page):
-    page.goto(page.url + "#two-columns")
-    page.wait_for_selector(".mark")
+def test_own_pdf_gets_the_same_show(open_page):
+    page = open_page(motion=True)
+    content, expected = sample_documents.numbered_report(12)
+    choose(page, "report.pdf", content)
+    page.wait_for_selector("#file-name:text('report.pdf')")
+    page.wait_for_selector(SOME_LANDED)
+    page.wait_for_selector("#stage[data-page]")
+    assert page.locator("#outline .waiting").count() == 0
+    assert outline_of(page) == expected
+
+
+def test_click_on_a_heading_shows_its_page(open_page):
+    page = open_page("#two-columns")
+    wait_for_result(page, "two-columns.pdf")
     entry = page.locator("#outline button").last
     entry.click()
-    number = entry.locator(".page").inner_text()
-    page.wait_for_function(f"document.getElementById('page-number').textContent.startsWith('Page {number} ')")
-    page.wait_for_selector(".mark[data-selected]")
-    mark, sheet = page.locator(".mark[data-selected]").bounding_box(), page.locator("#canvas").bounding_box()
-    assert sheet["x"] < mark["x"] < mark["x"] + mark["width"] < sheet["x"] + sheet["width"]
-    assert sheet["y"] < mark["y"] < sheet["y"] + sheet["height"]
+    page.wait_for_selector(f"#stage[data-page='{entry.locator('.page').inner_text()}']")
+    assert page.locator("#outline button[aria-current]").count() == 1
+    assert yellow_share(page) > 0.002
+    page.click("#previous")
+    page.wait_for_selector("#page-number:text('Page 7 of 8')")
+
+
+@pytest.mark.parametrize("width", [1024, 1280, 1920])
+def test_parts_of_the_first_screen_do_not_touch(open_page, width):
+    page = open_page(size=(width, 800))
+    page.wait_for_selector(DONE)
+    button, outline = page.locator("#next").bounding_box(), page.locator("#outline-view").bounding_box()
+    assert page.locator(".lead").bounding_box()["x"] < page.locator("#previous").bounding_box()["x"]
+    assert button["x"] + button["width"] < outline["x"]
+    assert outline["x"] + outline["width"] <= width
 
 
 def test_encrypted_pdf_asks_for_its_password(page):
-    page.click("text=Encrypted report")
+    page.click("text=Encrypted")
     page.fill("#password", "wrong")
     page.click("text=Open the PDF")
     page.wait_for_selector("text=This password doesn't open encrypted.pdf.")
@@ -126,7 +241,12 @@ def test_encrypted_pdf_asks_for_its_password(page):
 
 
 def test_scan_is_explained(page):
-    page.click("text=Scan without text")
+    page.locator("text=A scan").scroll_into_view_if_needed()
+    label = page.locator("text=A scan").bounding_box()
+    page.mouse.move(label["x"] + 40, label["y"] + 90)
+    page.mouse.move(label["x"] + 40, label["y"] + 50, steps=8)  # the lower edge of the card, which moves away from under the pointer
+    page.mouse.down()
+    page.mouse.up()
     page.wait_for_selector("text=this is probably a scan")
     assert page.locator("#outline-view").is_hidden()
 
@@ -143,18 +263,39 @@ def test_reading_can_be_cancelled(page):
     page.click("#cancel")
     page.wait_for_selector("#start:not([hidden])")
     choose(page, "short.pdf", sample_documents.numbered_report(4)[0])
-    page.wait_for_selector("#file-name:text('short.pdf')")
-    page.wait_for_selector(".mark")
+    wait_for_result(page, "short.pdf")
 
 
-@pytest.mark.parametrize("address_part", ["", "#nist-sp-800-207", "#encrypted", "#scanned"])
-def test_phone_shows_everything_without_scrolling_sideways(page, address_part):
-    page.set_viewport_size({"width": 360, "height": 740})
-    page.goto(page.url + address_part)
-    if address_part:
-        page.wait_for_selector("#reading", state="hidden")
+def test_works_without_webgl(open_page):
+    page = open_page(script="""
+        const real = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (kind, ...rest) { return kind.startsWith("webgl") ? null : real.call(this, kind, ...rest); };
+    """)
+    page.wait_for_selector(DONE)
+    assert yellow_share(page) > 0.01
+    choose(page, "report.pdf", sample_documents.numbered_report(5)[0])
+    wait_for_result(page, "report.pdf")
+    assert yellow_share(page) > 0.005
+
+
+def test_field_of_headings_tells_what_was_found(page):
+    documents = json.loads((SITE / "first-look.json").read_text(encoding="utf-8"))
+    found = [heading[3] for document in documents for heading in document["headings"]]
+    assert f"{sum(found)} of {len(found)} headings" in page.inner_text("#proof h2")
+    page.locator("#strips").scroll_into_view_if_needed()
+    page.wait_for_selector("#strips[style*=height]")
+    page.focus("#strips")
+    page.keyboard.press("ArrowRight")
+    page.wait_for_selector("#strip strong")
+    assert documents[0]["headings"][0][2] in page.inner_text("#strip")
+
+
+@pytest.mark.parametrize("part", ["", "#two-columns", "#encrypted", "#scanned"])
+def test_phone_shows_everything_without_scrolling_sideways(open_page, part):
+    page = open_page(part, size=(360, 740))
+    page.wait_for_selector({"": "#stage[data-page]", "#encrypted": "#password"}.get(part, "#result"))
     assert page.evaluate("document.documentElement.scrollWidth") == 360
-    low = page.evaluate("""[...document.querySelectorAll('button, .main, .bar a, .samples a, .back')]
+    low = page.evaluate("""[...document.querySelectorAll('button, .main, .bar a, .fan a')]
         .filter(e => e.offsetHeight && e.offsetHeight < 44).map(e => e.textContent)""")
     assert low == []
     smallest = page.evaluate("Math.min(...[...document.querySelectorAll('body *')].map(e => parseFloat(getComputedStyle(e).fontSize)))")

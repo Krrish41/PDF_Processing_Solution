@@ -6,20 +6,28 @@ Needs the packages of the "dev" extra. Pyodide and PDFium are downloaded once in
 """
 
 import argparse
+import compileall
 import functools
 import hashlib
 import http.server
+import json
+import py_compile
+import re
 import shutil
+import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 import sample_documents
 from pdf_outline import extract_outline
+from pdf_outline.headings import NUMBERED, _body_style, _without_furniture, outline_of
+from pdf_outline.reader import read_pages
 
 ROOT = Path(__file__).parent.parent
 SITE = ROOT / "site"
@@ -33,8 +41,10 @@ PDFIUM = (
     "pypdfium2-5.16.1-py3-none-pyemscripten_2026_0_wasm32.whl",
     "6ab3e96d6b0607ac50c10a02a28bdd1ed40480fc94c14077aa08b1a6300597aa",
 )
-PREVIEW_PAGE = 20
-MARKER = "#ffe04a"
+OPENING_PAGE = 37  # of the guide on the start page: three headings, one of them white on black
+ATLAS = {"columns": 5, "rows": 4}
+ATLAS_WIDTH = 360
+MARKER = "#ffd43b"
 
 
 def download(url, sha256):
@@ -49,6 +59,27 @@ def download(url, sha256):
     return path
 
 
+# Parts of the Python library that the reader never imports
+UNUSED = {
+    "_pyio", "_pyrepl", "bdb", "doctest", "ftplib", "html", "http", "idlelib", "imaplib", "mailbox", "multiprocessing", "optparse",
+    "pdb", "pickletools", "plistlib", "pstats", "pydoc", "smtplib", "tomllib", "trace", "unittest", "wsgiref", "xml", "xmlrpc",
+}
+
+
+def compile_python(archive):
+    """Replace the .py files in a ZIP by compiled ones. Python starts in a third of the time then."""
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        with zipfile.ZipFile(archive) as packed:
+            packed.extractall(folder)
+        compileall.compile_dir(folder, quiet=1, legacy=True, stripdir=name, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as packed:
+            for path in sorted(folder.rglob("*")):
+                part = path.relative_to(folder)
+                if path.is_file() and path.suffix != ".py" and Path(part.parts[0]).stem not in UNUSED:
+                    packed.write(path, part.as_posix())
+
+
 def add_engine(folder):
     folder.mkdir()
     with tarfile.open(download(*PYODIDE)) as package:
@@ -59,6 +90,12 @@ def add_engine(folder):
         packed.write(SITE / "browser.py", "browser.py")
         for path in sorted((ROOT / "src" / "pdf_outline").glob("*.py")):
             packed.write(path, f"pdf_outline/{path.name}")
+    version = json.loads((folder / "pyodide-lock.json").read_text(encoding="utf-8"))["info"]["python"]
+    if version.startswith("%d.%d." % sys.version_info[:2]):
+        for archive in [folder / "python_stdlib.zip", *folder.glob("*.whl"), folder / "pdf-outline.zip"]:
+            compile_python(archive)
+    else:
+        print(f"build_site.py: Pyodide has Python {version}. Built with another version, the page works but starts slower.")
 
 
 def add_samples(folder):
@@ -72,17 +109,95 @@ def add_samples(folder):
     shutil.copy(ROOT / "tests" / "documents" / "hindi.pdf", folder)
 
 
-def draw_preview(pdf, target):
-    """The picture on the start page: one page with the headings that the engine found."""
+def differences(line, body):
+    """What sets a line apart from the running text."""
+    found = {
+        "larger": line.size > 1.05 * body.size,
+        "bold": line.bold and not body.bold,
+        "another font": family(line.font) != family(body.font),
+        "a number in front": bool(NUMBERED.match(line.text)),
+    }
+    return [name for name, is_there in found.items() if is_there]
+
+
+def verdict(line, is_heading, repeated):
+    if is_heading:
+        return "A heading."
+    if repeated:
+        return "It returns on page after page, so it is not a heading."
+    return "A web address, so it is not a heading." if "://" in line.text else "Not a heading."
+
+
+def family(font):
+    """The name of a font for people: ABCDEF+TimesNewRomanPS-BoldMT is Times New Roman."""
+    name = re.split(r"[-,]", font.split("+")[-1])[0].removesuffix("MT").removesuffix("PS")
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+
+
+def add_show(folder, pdf):
+    """The guide as the start page shows it: outline, pictures of all pages, and the measured lines of one page."""
+    folder.mkdir()
+    pages = list(read_pages(pdf))
+    found = outline_of(pages)
+    body = _body_style(pages)
+    kept = {id(line) for line in _without_furniture(pages, body)[OPENING_PAGE - 1]}
+    headings = [box for heading, box in zip(found.headings, found.boxes) if heading["page"] == OPENING_PAGE]
+    lines = []
+    for line in pages[OPENING_PAGE - 1].lines:
+        box = [round(value, 1) for value in (line.x0, line.baseline - line.size, line.x1, line.baseline + 0.3 * line.size)]
+        is_heading = any(left - 1 <= box[0] and top - 1 <= box[1] and box[3] <= bottom + 1 for left, top, _, bottom in headings)
+        lines.append({
+            "box": box, "text": line.text, "size": round(line.size, 1), "bold": line.bold, "font": family(line.font),
+            "steps": differences(line, body), "heading": is_heading, "verdict": verdict(line, is_heading, id(line) not in kept),
+        })
+
+    document = pdfium.PdfDocument(pdf)
+    width, height = document[0].get_size()
+    draw(document, OPENING_PAGE, 1300).save(folder / "opening.webp", quality=58, method=6)
+    cell = ATLAS_WIDTH, round(ATLAS_WIDTH * height / width)
+    each = ATLAS["columns"] * ATLAS["rows"]
+    for start in range(0, len(document), each):
+        sheet = Image.new("L", (cell[0] * ATLAS["columns"], cell[1] * ATLAS["rows"]), "white")
+        for place, index in enumerate(range(start, min(start + each, len(document)))):
+            sheet.paste(draw(document, index + 1, cell[0]).resize(cell), (place % ATLAS["columns"] * cell[0], place // ATLAS["columns"] * cell[1]))
+        sheet.save(folder / f"pages-{start // each}.webp", quality=45, method=6)
+    show = {
+        "answer": {
+            "json": found.as_json(),
+            "boxes": found.boxes,
+            "pages": found.pages,
+            "pagesWithoutText": found.pages_without_text,
+            "sizes": [[page.width, page.height] for page in pages],
+        },
+        "opening": OPENING_PAGE,
+        "atlas": ATLAS,
+        "lines": lines,
+    }
+    (folder / f"{pdf.stem}.json").write_text(json.dumps(show, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
+def draw(document, number, width):
+    page = document[number - 1]
+    return page.render(scale=width / page.get_width()).to_pil().convert("L")
+
+
+def add_cards(folder, samples):
+    """One page of each sample, marked by the engine. The encrypted one stays unreadable."""
+    for name, page in {"two-columns": 2, "hindi": 1, "scanned": 1}.items():
+        draw_marked(samples / f"{name}.pdf", page, 480 / 612, folder / f"{name}.webp")
+    with pdfium.PdfDocument(samples / "encrypted.pdf", password="wells") as document:
+        draw(document, 1, 480).filter(ImageFilter.GaussianBlur(9)).save(folder / "encrypted.webp", quality=60)
+
+
+def draw_marked(pdf, number, scale, target):
+    """One page with the headings that the engine found marked in yellow."""
     found = extract_outline(pdf)
-    scale = 1.5
-    picture = pdfium.PdfDocument(pdf)[PREVIEW_PAGE - 1].render(scale=scale).to_pil().convert("RGB")
+    picture = pdfium.PdfDocument(pdf)[number - 1].render(scale=scale).to_pil().convert("RGB")
     marks = Image.new("RGB", picture.size, "white")
     for heading, box in zip(found.headings, found.boxes):
-        if heading["page"] == PREVIEW_PAGE:
+        if heading["page"] == number:
             ImageDraw.Draw(marks).rectangle([value * scale for value in box], fill=MARKER)
-    ImageChops.multiply(picture, marks).quantize(64).save(target, optimize=True)
-
+    ImageChops.multiply(picture, marks).save(target, quality=70)
 
 def build(target):
     if target.exists():
@@ -90,7 +205,9 @@ def build(target):
     shutil.copytree(SITE, target, ignore=shutil.ignore_patterns("browser.py"))
     add_engine(target / "engine")
     add_samples(target / "samples")
-    draw_preview(SITE / "samples" / "nist-sp-800-207.pdf", target / "preview.png")
+    add_show(target / "show", SITE / "samples" / "nist-sp-800-207.pdf")
+    add_cards(target / "show", target / "samples")
+    shutil.copy(ROOT / "docs" / "first-test.jpg", target / "preview.jpg")
     files = [path for path in target.rglob("*") if path.is_file()]
     print(f"{len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.1f} MB in {target}")
 
