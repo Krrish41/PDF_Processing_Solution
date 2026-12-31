@@ -13,10 +13,15 @@ FORCE_BOLD_FLAG = 1 << 18
 FILL_AND_STROKE = 2
 LABEL = re.compile(r"((appendix|chapter|section|part)\s+)?(\d{1,3}(\.\d{1,3}){0,4}|[A-Z](\.\d{1,3}){0,4}|[IVX]{1,5})[.):]?", re.IGNORECASE)
 SOFT_BREAKS = {0x02, 0xFFFE}
+FIRST_INDIC, LAST_INDIC = 0x0900, 0x0DFF
 
 
 class PdfError(Exception):
     """The file can't be read. The text says why."""
+
+
+class PasswordError(PdfError):
+    """The file is encrypted, and the password is missing or wrong."""
 
 
 @dataclass(slots=True)
@@ -66,7 +71,7 @@ def read_pages(source, password=None):
         document = pdfium.PdfDocument(source, password=password)
     except pdfium.PdfiumError as error:
         if "password" in str(error).lower():
-            raise PdfError("the PDF is encrypted and needs a password") from error
+            raise PasswordError("the PDF is encrypted and needs a password") from error
         raise PdfError("the file is not a readable PDF") from error
     try:
         for index in range(len(document)):
@@ -85,9 +90,9 @@ def _read_page(page, number):
     width, height = page.get_size()
     result = Page(number, width, height)
     turn = page.get_rotation()
-    left, bottom, right, top = page.get_mediabox()
+    left, bottom, right, top = page.get_bbox()
     text = page.get_textpage()
-    pieces = _pieces(text, turn, (left, bottom, right, top))
+    pieces = _pieces(page, text, turn, (left, bottom, right, top))
     text.close()
     lines = [_line(piece, number) for piece in _join_labels(pieces)]
     gutter = _gutter(lines, width)
@@ -96,7 +101,7 @@ def _read_page(page, number):
     return result
 
 
-def _pieces(text, turn, box):
+def _pieces(page, text, turn, box):
     # A page has thousands of characters, so the position is only asked for where a word begins and ends.
     unicode_at = raw.FPDFText_GetUnicode
     object_at = raw.FPDFText_GetTextObject
@@ -115,6 +120,8 @@ def _pieces(text, turn, box):
     address = last_object = None
     word_end = None  # index of the last character, if its right edge isn't in piece.x1 yet
     space = line_break = False
+    syllables = None  # only looked up on pages with an Indic script
+    shown = {}  # mark of a syllable -> the text object that gave its text
     for index in range(text.count_chars()):
         code = unicode_at(handle, index)
         if code in (0x20, 0xA0, 0x09):
@@ -126,7 +133,12 @@ def _pieces(text, turn, box):
         char = "-" if code in SOFT_BREAKS else chr(code)
 
         pointer = object_at(handle, index)
-        address = ctypes.cast(pointer, ctypes.c_void_p).value
+        address = _address(pointer)
+        if syllables is None and FIRST_INDIC <= code <= LAST_INDIC and not turn:
+            syllables = _syllables(page)
+        mark, end = syllables.get(address, (None, 0)) if syllables else (None, 0)
+        if mark and shown.setdefault(mark, address) != address:
+            continue
         if address != last_object or style is None:
             style = _style(text, index, pointer, turn)
         elif word_end is not None and not space and not line_break:
@@ -147,7 +159,8 @@ def _pieces(text, turn, box):
                 word_end = None
                 continue
             piece.text_object = address
-            if space or (line_break and left > piece.x1 + 0.1 * style.size):
+            apart = left > piece.x1 + 0.1 * style.size
+            if (space and (apart or not syllables)) or (line_break and apart):
                 piece.chars.append(" ")
                 piece.styles.append(style)
             piece.chars.append(char)
@@ -156,11 +169,39 @@ def _pieces(text, turn, box):
         else:
             piece = Piece([char], [style], left, right, baseline, address)
             pieces.append(piece)
+        piece.x1 = max(piece.x1, end - box[0])
         word_end = index
         space = line_break = False
     if word_end is not None:
         piece.x1 = max(piece.x1, position(word_end)[1])
     return pieces
+
+
+def _syllables(page):
+    """Map the address of a text object to its syllable (address of the mark) and the right edge of that syllable.
+
+    Browsers and Google Docs store a syllable such as "भं" as several objects that share one ActualText.
+    PDFium gives its text with the width of the first object, and sometimes a second time.
+    """
+    members = {}
+    left, bottom, right, top = (ctypes.c_float() for _ in range(4))
+    for index in range(raw.FPDFPage_CountObjects(page)):
+        item = raw.FPDFPage_GetObject(page, index)
+        marks = raw.FPDFPageObj_CountMarks(item)
+        if marks < 1 or raw.FPDFPageObj_GetType(item) != raw.FPDF_PAGEOBJ_TEXT:
+            continue
+        mark = raw.FPDFPageObj_GetMark(item, marks - 1)
+        if raw.FPDFPageObjMark_GetParamValueType(mark, b"ActualText") == raw.FPDF_OBJECT_STRING:
+            raw.FPDFPageObj_GetBounds(item, left, bottom, right, top)
+            members.setdefault(_address(mark), []).append((_address(item), right.value))
+    return {
+        item: (mark, max(edge for _, edge in items))
+        for mark, items in members.items() for item, _ in items
+    }
+
+
+def _address(pointer):
+    return ctypes.cast(pointer, ctypes.c_void_p).value
 
 
 def _continues(piece, style, left, baseline):

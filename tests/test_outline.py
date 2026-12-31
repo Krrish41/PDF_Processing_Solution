@@ -1,4 +1,6 @@
 import io
+import json
+from pathlib import Path
 
 import pytest
 import sample_documents
@@ -7,6 +9,7 @@ from reportlab.pdfgen.canvas import Canvas
 from pdf_outline import PdfError, extract_outline
 from pdf_outline.reader import read_pages
 
+DOCUMENTS = Path(__file__).parent / "documents"
 TEXT = "The survey team visited eleven villages along the river between March and June, and"
 
 
@@ -43,6 +46,69 @@ def test_outline_of_generated_document(kind):
     document = extract_outline(content)
 
     assert document.as_json() == expected
+
+
+def test_hindi_printed_by_a_browser_keeps_its_syllables():
+    expected = json.loads((DOCUMENTS / "hindi.expected.json").read_text(encoding="utf-8"))
+
+    document = extract_outline(DOCUMENTS / "hindi.pdf")
+
+    assert document.title == expected["title"]
+    assert [{"level": h["level"], "text": h["text"]} for h in document.headings] == expected["headings"]
+    assert "पानी के नमूने छह घंटे के भीतर प्रयोगशाला पहुँचाए गए।" in document.sections[0]["text"]
+
+
+def test_box_of_a_heading_encloses_its_lines():
+    pages = [[
+        (60, 50, "Helvetica-Bold", 24, "Water Report"),
+        (60, 100, "Helvetica-Bold", 16, "Repairs of the Older Pipes"), (60, 120, "Helvetica-Bold", 16, "in the North"),
+        *paragraph(150),
+    ]]
+
+    [(left, top, right, bottom)] = extract_outline(draw(pages)).boxes
+
+    assert (left, top) == (60, 84)
+    assert 250 < right < 290
+    assert 120 < bottom < 130
+
+
+def test_recipe_names_above_a_label_in_the_same_style_are_found():
+    names = ["Aloo Gobi", "Bhindi", "Chole", "Dal Makhani", "Idli", "Kadhi", "Malai Kofta", "Pakora", "Rajma", "Upma"]
+    pages = [
+        [
+            row
+            for top, name in ((60, names[i]), (400, names[i + 1]))
+            for row in (
+                (60, top, "Helvetica-Bold", 12, name), (60, top + 15, "Helvetica-Bold", 12, "Ingredients:"),
+                *paragraph(top + 30, 6, 12), (60, top + 120, "Helvetica-Bold", 12, "Instructions:"), *paragraph(top + 135, 9, 12),
+            )
+        ]
+        for i in range(0, 10, 2)
+    ]
+
+    assert [text for _, _, text in outline(draw(pages))] == names
+
+
+def test_numbered_lines_of_an_algorithm_are_no_headings():
+    page = [
+        (60, 60, "Helvetica-Bold", 14, "1 Signing"), *paragraph(90, 12),
+        (60, 280, "Courier-Bold", 12, "10: return the signature"), (60, 320, "Courier-Bold", 12, "k = 256"), *paragraph(350, 12),
+    ]
+
+    assert [text for _, _, text in outline(draw([page, page[2:]]))] == ["1 Signing"]
+
+
+def test_names_and_addresses_on_the_cover_are_no_headings():
+    cover = [
+        (60, 100, "Helvetica-Bold", 24, "Wells of the Valley"), (60, 300, "Helvetica", 14, "Water Council"),
+        (60, 330, "Helvetica-Bold", 12, "12 Canal Road"),
+    ]
+    text = [
+        [(60, 60, "Helvetica-Bold", 12, f"{name}"), *paragraph(90, lines=14), (60, 300, "Helvetica-Bold", 12, "Costs of " + name), *paragraph(330, lines=14)]
+        for name in ("Repairs", "Pumps", "Canals")
+    ]
+
+    assert [text for _, page, text in outline(draw([cover, *text])) if page == 1] == []
 
 
 def test_sections_hold_the_text_between_two_headings():

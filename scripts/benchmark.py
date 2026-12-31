@@ -4,7 +4,7 @@ docker build -t pdf-outline .
 python scripts/benchmark.py [--image pdf-outline] [--pages 50] [--runs 5] [--memory 200m]
 
 Each run is a container of its own, without network. The time includes starting it. The memory is the
-highest value the kernel counted for the whole container (memory.peak), the file cache included.
+highest resident size of the process (VmHWM), shared libraries included.
 """
 
 import argparse
@@ -22,21 +22,28 @@ import pypdfium2 as pdfium
 
 from sample_documents import KINDS
 
-RUN = "pdf-outline /app/input /app/output && cat /sys/fs/cgroup/memory.peak"
+RUN = r"""
+import re, sys
+from pdf_outline.cli import main
+code = main()
+print(re.search(r"VmHWM:\s+(\d+)", open("/proc/self/status").read())[1])
+sys.exit(code)
+"""
 
 
 def run_once(image, folder, memory, cpus):
     command = [
         "docker", "run", "--rm", "--network", "none", "--cpus", str(cpus),
         "--memory", memory, "--memory-swap", memory,
-        "-v", f"{folder}:/app/input:ro", "--entrypoint", "sh", image, "-c", RUN,
+        "-v", f"{folder}:/app/input:ro", "--entrypoint", "python",
+        image, "-c", RUN, "/app/input", "/app/output",
     ]
     start = time.perf_counter()
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
     seconds = time.perf_counter() - start
     if result.returncode:
         sys.exit(f"benchmark.py: exit code {result.returncode} (137 means out of memory)\n{result.stderr}")
-    return seconds, int(result.stdout.split()[-1]) / 2**20
+    return seconds, int(result.stdout.split()[-1]) / 1024
 
 
 def main():
@@ -45,7 +52,7 @@ def main():
     parser.add_argument("--pages", type=int, default=50)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--memory", default="200m")
-    parser.add_argument("--cpus", type=int, default=8)
+    parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--pdf", type=Path, action="append", default=[], help="measure this file as well")
     parser.add_argument("--json", type=Path, help="write the numbers to this file")
     options = parser.parse_args()

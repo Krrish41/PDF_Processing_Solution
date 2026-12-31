@@ -1,6 +1,7 @@
 """Finds the title and the headings of a PDF from how its font sizes are distributed."""
 
 import re
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -8,16 +9,19 @@ from .reader import Line, read_pages
 
 NUMBERED = re.compile(
     r"(?:(?i:chapter|section|part|appendix)\s+(\d{1,3}|[A-Z]|[IVXL]{1,6})\b[.):]?\s?[—–-]?"  # Appendix B:
-    r"|(\d{1,3}(?:\.\d{1,3}){0,4})[.):]?"  # 2.1
+    r"|(\d{1,3}(?:\.\d{1,3}){0,4})[.)]?"  # 2.1
     r"|([A-Z](?:\.\d{1,3}){1,4})[.):]?"  # B.1
     r"|([A-Z])[.):])"  # B.
     r"(?:\s+|(?<=[—–]))\S"
 )
 CAPTION = re.compile(r"(figure|fig\.|table|listing|algorithm|exhibit|图|図|表|चित्र|तालिका)\s*\d", re.IGNORECASE)
+CONTENTS = re.compile(r"(table of )?contents$|目次$|विषय.?सूची$", re.IGNORECASE)
 BULLET = re.compile(r"[•●○◦▪■□–—*·\-]\s")
 LEADER = re.compile(r"(\.\s?){4,}\s*[\divxlc]+\s*$|…+\s*\d+\s*$")
+LISTING = re.compile(r"\d{1,3}:\s|.*[←→∈≤≥≠∥=]")  # lines of algorithms and formulas
 SENTENCE_END = re.compile(r"[a-z)]{2}\.\s+[A-Z]")
 DEEPEST = 4
+REPEATED = 5
 
 
 @dataclass(slots=True)
@@ -54,6 +58,7 @@ class Document:
     pages: int
     pages_without_text: list[int]
     sections: list[dict]  # title, page and text of each part between two headings
+    boxes: list[list[float]]  # left, top, right and bottom of each heading, in points from the top left corner
 
     def as_json(self):
         return {"title": self.title, "outline": self.headings}
@@ -68,19 +73,20 @@ def outline_of(pages):
     empty = [page.number for page in pages if not page.lines]
     body = _body_style(pages)
     if body is None:
-        return Document("", [], len(pages), empty, [])
+        return Document("", [], len(pages), empty, [], [])
     lines_by_page = _without_furniture(pages, body)
 
+    labels = _labels(lines_by_page)
     blocks = []
     for lines in lines_by_page:
-        blocks += _blocks(_without_contents_entries(lines))
+        blocks += _blocks(_without_contents_entries(lines), labels)
     title_blocks = _title_blocks(blocks, body)
     text_size = _text_size_by_page(lines_by_page, body)
     candidates = [
         block for block in blocks
         if block not in title_blocks and _stands_out(block, body, text_size[block.first.page - 1])
     ]
-    candidates = _without_text_styles(candidates, blocks)
+    candidates = _without_text_styles(candidates, blocks, labels)
     title = " ".join(block.text for block in title_blocks)
     if len(pages) > 2:
         candidates = _without_cover_text(candidates, blocks, body)
@@ -93,7 +99,13 @@ def outline_of(pages):
         for block, level in _with_levels(candidates, body, len(pages))
     ]
     sections = _sections(blocks, title_blocks, candidates, title)
-    return Document(title, headings, len(pages), empty, sections)
+    return Document(title, headings, len(pages), empty, sections, [_box(block) for block in candidates])
+
+
+def _box(block):
+    first, last = block.first, block.lines[-1]
+    left, right = min(line.x0 for line in block.lines), max(line.x1 for line in block.lines)
+    return [round(value, 1) for value in (left, first.baseline - first.size, right, last.baseline + 0.3 * last.size)]
 
 
 def _sections(blocks, title_blocks, headings, title):
@@ -191,7 +203,13 @@ def _without_contents_entries(lines):
     return [line for line in lines if id(line) not in dropped and not NUMBERED.match(line.text)]
 
 
-def _blocks(lines):
+def _labels(lines_by_page):
+    """Bold lines that repeat all the time, such as "Ingredients:" in a book of recipes."""
+    bold = Counter(line.text for lines in lines_by_page for line in lines if line.bold)
+    return {text for text, count in bold.items() if count >= REPEATED}
+
+
+def _blocks(lines, labels):
     blocks = []
     before = None
     ends = defaultdict(float)
@@ -207,6 +225,7 @@ def _blocks(lines):
             and line.font == before.font
             and gap < 1.7
             and not NUMBERED.match(line.text)
+            and not (line.bold and line.text in labels)
             and not line.neighbours
             and not before.neighbours
         ):
@@ -245,7 +264,7 @@ def _stands_out(block, body, text_size):
     line, text = block.first, block.text
     if _letters(text) < 2 or len(text) > 200 or len(block.lines) > 4:
         return False
-    if BULLET.match(text) or CAPTION.match(text) or text[-1] in ",;" or SENTENCE_END.search(text):
+    if BULLET.match(text) or CAPTION.match(text) or LISTING.match(text) or text[-1] in ",;" or SENTENCE_END.search(text):
         return False
     numbered = NUMBERED.match(text)
     if "://" in text:
@@ -273,7 +292,7 @@ def _stands_out(block, body, text_size):
 def _runs_on(block):
     """True for the bold beginning of a paragraph."""
     last, following = block.lines[-1], block.following
-    if following is None or following.baseline - last.baseline > 1.45 * last.size:
+    if following is None or following.bold or following.baseline - last.baseline > 1.45 * last.size:
         return False
     indented = following.x0 > last.x0 + 0.5 * last.size
     return (following.text[0].islower() and not indented) or last.x1 > 0.93 * block.column_end
@@ -305,11 +324,11 @@ def _numbered_in_text_style(blocks, body):
     return [block for label, group in found.items() if "." in label or label in parents for block in group]
 
 
-def _without_text_styles(candidates, blocks):
+def _without_text_styles(candidates, blocks, labels):
     """Drop styles that are mostly used for running text, such as a large introduction."""
     total, as_heading = Counter(), Counter()
     for block in blocks:
-        if not block.first.neighbours:
+        if not block.first.neighbours and block.text not in labels:
             total[_style(block)] += len(block.text)
     for block in candidates:
         as_heading[_style(block)] += len(block.text)
@@ -317,19 +336,33 @@ def _without_text_styles(candidates, blocks):
 
 
 def _without_cover_text(candidates, blocks, body):
-    """Drop author, date and publisher: styles that stand on the first pages, before the text, and not later."""
-    first_paragraph = min((block.first.page for block in blocks if len(block.lines) >= 4), default=1)
-    cover = max(1, first_paragraph - 1) if first_paragraph <= 5 else 1
-    later = Counter(_style(block) for block in candidates if block.first.page > cover)
+    """Drop author, address, date and publisher from the pages before the text."""
+    paragraphs = (block for block in blocks if len(block.lines) >= 4 and block.first.size <= 1.07 * body.size)
+    first_paragraph = min((block.first.page for block in paragraphs), default=1)
+    if first_paragraph > 5 or _is_slides(blocks):
+        first_paragraph = 1
+    later = Counter(_style(block) for block in candidates if block.first.page >= max(2, first_paragraph))
 
     # Names of authors stand between the title and the first paragraph, in any style.
     first = next((i for i, block in enumerate(blocks) if len(block.lines) > 1 and not _stands_out(block, body, body.size)), 0)
     names = {id(block) for block in blocks[:max(0, first - 1)] if block.first.page == 1}
-    return [
-        block for block in candidates
-        if id(block) not in names and (block.first.page > cover or later[_style(block)])
-    ]
 
+    def belongs_to_cover(block):
+        if block.first.page >= max(2, first_paragraph):
+            return False
+        if block.first.page < first_paragraph and not (NUMBERED.match(block.text) or CONTENTS.match(block.text)):
+            return True
+        return id(block) in names or not later[_style(block)]
+
+    return [block for block in candidates if not belongs_to_cover(block)]
+
+
+def _is_slides(blocks):
+    """Slides have little text on each page, so a page without a paragraph is no cover."""
+    characters = Counter()
+    for block in blocks:
+        characters[block.first.page] += len(block.text)
+    return statistics.median(characters.values()) < 800
 
 def _without_repetitions(candidates):
     """Drop labels that repeat all the time, and entries of a table of contents without page numbers."""
@@ -337,16 +370,16 @@ def _without_repetitions(candidates):
     last = {block.text: id(block) for block in candidates}
     return [
         block for block in candidates
-        if repeated[block.text] < 5 and (not NUMBERED.match(block.text) or last[block.text] == id(block))
+        if repeated[block.text] < REPEATED and (not NUMBERED.match(block.text) or last[block.text] == id(block))
     ]
 
 
 def _without_glossary_terms(candidates):
-    """Drop eight or more headings of one style in alphabetical order."""
+    """Drop eight or more headings of one style in alphabetical order, if they stand close together."""
     kept, run = [], []
 
     def close():
-        if len(run) < 8:
+        if len(run) < 8 or len(run) < 3 * (run[-1].first.page - run[0].first.page + 1):
             kept.extend(run)
         run.clear()
 
@@ -433,6 +466,7 @@ def _ranks(uses):
         ranks[size] = rank
         before = size
     return ranks
+
 
 def _label(text):
     """"3.1" for "3.1 Scope", empty without a number. "Appendix B" says nothing about the depth."""

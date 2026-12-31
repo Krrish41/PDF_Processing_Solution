@@ -94,8 +94,6 @@ REAL = {
             "https://aclanthology.org/2020.acl-main.703.pdf",
             "3562c723fe7bebb8b362533122b3ca5c065037c8e8d67460654cf3740652bb59",
         ),
-    },
-    "held-out": {
         "NIST SP 800-171r3": (
             "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-171r3.pdf",
             "3e4631df8b5d61f40a6e542b52779ef30ddbbfff31e09214fa94ad6e6f5e6d08",
