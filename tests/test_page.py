@@ -217,6 +217,8 @@ def test_own_pdf_is_read_shown_and_copied(page):
     assert outline_of(page) == expected
     assert yellow_share(page) > 0.002
 
+    weights = page.eval_on_selector_all("#another, #back", "all => all.map(one => getComputedStyle(one).fontWeight)")
+    assert len(weights) == 2 and len(set(weights)) == 1
     page.click("text=Back to the examples")
     page.wait_for_selector("#document-title:text('Zero Trust Architecture')", state="attached")
     assert page.evaluate("Math.abs(document.getElementById('cases').getBoundingClientRect().top)") < 2
