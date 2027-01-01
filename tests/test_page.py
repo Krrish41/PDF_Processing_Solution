@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(not SITE.exists(), reason="needs python scripts/
 WAIT = 180_000  # Python takes a minute to start on a computer that is busy with other things
 GUIDE = SITE.parent / "site" / "samples" / "nist-sp-800-207.pdf"
 # Some headings are in the outline while others are still on their way
-SOME_LANDED = "#outline:has(.fresh):has(.waiting)"
+SOME_LANDED = "#outline:has(li:not(.waiting)):has(.waiting)"
 SAVES_DATA = "Object.defineProperty(navigator, 'connection', { value: { saveData: true } });"
 DONE = "#outline-view:not([hidden]) >> text=/headings? on/"
 # Graphics without a graphics card, the same on every computer. They are slow, and the watchdog would end them.
@@ -47,10 +47,14 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class PatientServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 64  # the page asks for eight pictures at once. With the usual 5, some are refused while Python is busy
+
+
 @pytest.fixture(scope="module")
 def address():
     handler = functools.partial(QuietHandler, directory=SITE)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = PatientServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -138,10 +142,16 @@ def test_start_page_shows_what_the_engine_finds_in_the_guide(page):
     assert yellow_share(page) > 0.005
 
 
-def test_headings_land_one_after_the_other_and_all_arrive(open_page):
+def test_headings_land_from_the_first_to_the_last(open_page):
+    headings = extract_outline(GUIDE).headings
+    total = len(headings)
     page = open_page(motion=True)
-    total = len(extract_outline(GUIDE).headings)
+    page.wait_for_selector(f"#page-number:text('Page {headings[0]['page']} of 59')")
     page.wait_for_selector(SOME_LANDED)
+    while page.locator("#outline .waiting").count():
+        landed = page.eval_on_selector_all("#outline li", "entries => entries.map(entry => !entry.classList.contains('waiting'))")
+        assert landed == sorted(landed, reverse=True)
+        page.wait_for_timeout(200)
     page.wait_for_selector(f"text={total} headings on 59 pages")
     assert page.locator("#outline .waiting").count() == 0
     page.click("text=Play again")
@@ -245,13 +255,22 @@ def test_parts_of_the_first_screen_do_not_touch(open_page, width):
     assert max(ends) < page.locator("#place").bounding_box()["x"]
     assert button["x"] + button["width"] < outline["x"]
     assert outline["x"] + outline["width"] <= width
+    heights = page.eval_on_selector_all(".front .main, .front .plain", "buttons => buttons.filter(button => button.offsetHeight).map(button => button.offsetHeight)")
+    assert len(heights) == 5 and len(set(heights)) == 1
 
 
 def test_encrypted_pdf_asks_for_its_password(page):
     page.click("text=Encrypted")
-    page.fill("#password", "wrong")
+    page.wait_for_selector("#password")  # a click that has to wait would scroll the page to and fro
     page.click("text=Open the PDF")
-    page.wait_for_selector("text=This password doesn't open encrypted.pdf.")
+    assert page.inner_text("#password-problem") == "Type the password of this PDF."
+    assert page.get_attribute("#password", "aria-invalid") == "true"
+    assert page.evaluate("document.activeElement.id") == "password"
+    page.keyboard.type("wrong")
+    assert page.is_hidden("#password-problem")
+    assert page.get_attribute("#password", "aria-invalid") is None
+    page.click("text=Open the PDF")
+    page.wait_for_selector("#password-problem:text(\"This password doesn't open encrypted.pdf.\")")
     page.fill("#password", "wells")
     page.keyboard.press("Enter")
     page.wait_for_selector("text=Confidential Well Report")

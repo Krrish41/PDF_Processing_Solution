@@ -4,7 +4,7 @@ Finds the title and the headings of a PDF, with level and page number, also if t
 
 **[Open a PDF in the browser](https://krrish41.github.io/PDF_Processing_Solution/)**. The page reads it on your computer and uploads nothing.
 
-![A page of a NIST guide under a strip of light. Its headings are cut out and fly into the outline on the right](docs/page.jpg)
+![A page of a NIST guide rolls off the stack. Its headings are cut out and fly into the outline on the right](docs/page.jpg)
 
 It is for everyone who searches, splits or indexes PDFs and needs their structure. It began as an entry for round 1A of the Adobe India Hackathon 2025. The engine was written anew in December 2026.
 

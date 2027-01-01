@@ -8,25 +8,18 @@ export class FlatDesk {
     this.still = true;
   }
 
-  async play({ pages, opening, picture, landed, turned }) {
-    turned(opening.number);
-    for (const page of pages) page.headings.forEach(landed);
-    this.show(opening, await picture(opening.number));
-    return true;
-  }
-
   async show(page, ready) {
     this.page = page;
     this.sharpen(ready);
     return true;
   }
 
-  sharpen({ source, cell = [0, 0, 1, 1] }) {
+  sharpen({ source }) {
     const { canvas, page } = this;
-    canvas.width = source.width * cell[2];
-    canvas.height = source.height * cell[3];
+    canvas.width = source.width;
+    canvas.height = source.height;
     const context = canvas.getContext("2d");
-    context.drawImage(source, source.width * cell[0], source.height * cell[1], canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    context.drawImage(source, 0, 0);
     context.globalCompositeOperation = "multiply";
     context.fillStyle = "#ffd43b";
     const scale = canvas.width / 100 / page.size[0];

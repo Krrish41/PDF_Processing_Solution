@@ -43,9 +43,8 @@ PDFIUM = (
     "pypdfium2-5.16.1-py3-none-pyemscripten_2026_0_wasm32.whl",
     "6ab3e96d6b0607ac50c10a02a28bdd1ed40480fc94c14077aa08b1a6300597aa",
 )
-OPENING_PAGE = 37  # of the guide on the start page: three headings, one of them white on black
-ATLAS = {"columns": 5, "rows": 4}
-ATLAS_WIDTH = 360
+RELIEF_PAGE = 37  # of the guide: three headings, one of them white on black. Its lines rise when somebody scrolls
+PAGE_WIDTH = 480
 MARKER = "#ffd43b"
 
 
@@ -137,15 +136,18 @@ def family(font):
 
 
 def add_show(folder, pdf):
-    """The guide as the start page shows it: outline, pictures of all pages, and the measured lines of one page."""
+    """The guide as the start page shows it: outline, pictures of all pages, and the measured lines of one page.
+
+    The pages that lie still for a while are there in a large size as well: the first and the last one with a heading, and the relief.
+    """
     folder.mkdir()
     pages = list(read_pages(pdf))
     found = outline_of(pages)
     body = _body_style(pages)
-    kept = {id(line) for line in _without_furniture(pages, body)[OPENING_PAGE - 1]}
-    headings = [box for heading, box in zip(found.headings, found.boxes) if heading["page"] == OPENING_PAGE]
+    kept = {id(line) for line in _without_furniture(pages, body)[RELIEF_PAGE - 1]}
+    headings = [box for heading, box in zip(found.headings, found.boxes) if heading["page"] == RELIEF_PAGE]
     lines = []
-    for line in pages[OPENING_PAGE - 1].lines:
+    for line in pages[RELIEF_PAGE - 1].lines:
         box = [round(value, 1) for value in (line.x0, line.baseline - line.size, line.x1, line.baseline + 0.3 * line.size)]
         is_heading = any(left - 1 <= box[0] and top - 1 <= box[1] and box[3] <= bottom + 1 for left, top, _, bottom in headings)
         lines.append({
@@ -154,15 +156,12 @@ def add_show(folder, pdf):
         })
 
     document = pdfium.PdfDocument(pdf)
-    width, height = document[0].get_size()
-    draw(document, OPENING_PAGE, 1300).save(folder / "opening.webp", quality=58, method=6)
-    cell = ATLAS_WIDTH, round(ATLAS_WIDTH * height / width)
-    each = ATLAS["columns"] * ATLAS["rows"]
-    for start in range(0, len(document), each):
-        sheet = Image.new("L", (cell[0] * ATLAS["columns"], cell[1] * ATLAS["rows"]), "white")
-        for place, index in enumerate(range(start, min(start + each, len(document)))):
-            sheet.paste(draw(document, index + 1, cell[0]).resize(cell), (place % ATLAS["columns"] * cell[0], place // ATLAS["columns"] * cell[1]))
-        sheet.save(folder / f"pages-{start // each}.webp", quality=45, method=6)
+    shown = [heading["page"] for heading in found.headings]
+    large = sorted({shown[0], RELIEF_PAGE, shown[-1]})
+    for number in range(1, len(document) + 1):
+        draw(document, number, PAGE_WIDTH).save(folder / f"page-{number}.webp", quality=45, method=6)
+    for number in large:
+        draw(document, number, 1300).save(folder / f"page-{number}-large.webp", quality=58, method=6)
     show = {
         "answer": {
             "json": found.as_json(),
@@ -172,8 +171,8 @@ def add_show(folder, pdf):
             "sizes": [[page.width, page.height] for page in pages],
         },
         "engineSize": sum(path.stat().st_size for path in (folder.parent / "engine").iterdir() if path.name not in ("pyodide.mjs", "pyodide-lock.json")),
-        "opening": OPENING_PAGE,
-        "atlas": ATLAS,
+        "large": large,
+        "relief": RELIEF_PAGE,
         "lines": lines,
     }
     (folder / f"{pdf.stem}.json").write_text(json.dumps(show, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

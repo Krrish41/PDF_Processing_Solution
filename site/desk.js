@@ -1,7 +1,7 @@
 // A desk at night with a stack of pages. A strip of light reads them, and headings come loose and fly to the outline.
 // Sheets are measured in hundredths of a point: a letter page is 6.12 wide and 7.92 high, its middle is 0, 0.
 import {
-  BoxGeometry, CanvasTexture, CustomBlending, DoubleSide, Group, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh,
+  BoxGeometry, CanvasTexture, CustomBlending, DoubleSide, Group, LinearMipmapLinearFilter, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, PerspectiveCamera, PlaneGeometry, Quaternion, Raycaster, Scene, ShaderMaterial,
   Vector2, Vector3, Vector4, WebGLRenderer,
 } from "./vendor/three.min.js";
@@ -11,17 +11,29 @@ const VIEW = 2 * EYE * Math.tan((15 * Math.PI) / 180); // height of the picture 
 const MARKS = 24; // headings that can be marked on one sheet
 const WIDE = 1024; // from here on the text stands beside the sheet
 const LEAF = 0.011; // thickness of a sheet in the stack
+const SLANT = [0.2, -0.035]; // a sheet rises with its lower right corner first and becomes straight, or its free end would lie on the headline
+
+// The show, in seconds. All pages have the same pace.
+const READ = 1.7; // the light goes over the first page
+const PACE = 0.48; // from one page to the next
+const TURN = 0.86; // a sheet rolls up and leaves over the upper edge
+const RISE = 0.6; // a heading comes loose from its page
+const TRAVEL = 1.25; // and floats to the outline
+const LANDING = 0.09; // between two headings that arrive
+const AHEAD = 8; // pages whose pictures are on the way before they are needed
 
 const clamp = (value) => Math.min(1, Math.max(0, value));
 const mix = (from, to, share) => from + (to - from) * share;
 const settle = (share) => 1 - (1 - share) ** 4; // starts fast, ends slowly
 const swing = (share) => (share < 0.5 ? 4 * share ** 3 : 1 - (2 - 2 * share) ** 3 / 2);
 const same = (share) => share;
+const calm = (share) => 0.5 - 0.5 * Math.cos(Math.PI * share);
 
 const PAPER_SHAPE = `
   uniform vec2 uSize;
-  uniform float uCurl, uWave, uTime;
-  varying vec2 vUv;
+  uniform float uWave, uTime, uBend;
+  uniform vec4 uFold; // where the free end points to, how far along that the fold is, and the radius of the roll
+  varying vec2 vUv, vFlat;
   varying vec3 vWorld, vNormal, vSide;
   varying float vY, vHigh;
   void main() {
@@ -29,11 +41,18 @@ const PAPER_SHAPE = `
     vHigh = position.z;
     vSide = normal;
     vec3 place = vec3(position.xy * uSize, position.z);
-    float up = position.y + 0.5;
-    place.z += uCurl * up * up * uSize.y * 0.3;
-    float phase = position.x * 6.0 - uTime * 11.0;
+    vFlat = place.xy;
+    float phase = position.x * 5.0 - uTime * 6.0;
     place.z += uWave * sin(phase) * 0.14;
-    vec3 bent = normalize(vec3(-uWave * cos(phase) * 0.84 / uSize.x, -uCurl * up * 0.6, 1.0));
+    vec3 bent = normalize(vec3(-uWave * cos(phase) * 0.7 / uSize.x, 0.0, 1.0));
+    float past = dot(place.xy, uFold.xy) - uFold.z;
+    if (uFold.w > 0.0 && past > 0.0) {
+      float angle = min(past / uFold.w, uBend);
+      float straight = past - angle * uFold.w;
+      place.xy += uFold.xy * (uFold.w * sin(angle) + straight * cos(angle) - past);
+      place.z += uFold.w * (1.0 - cos(angle)) + straight * sin(angle);
+      bent = vec3(-uFold.xy * sin(angle), cos(angle));
+    }
     vec4 world = modelMatrix * vec4(place, 1.0);
     vWorld = world.xyz;
     vNormal = normalize(mat3(modelMatrix) * (abs(normal.z) > 0.5 ? bent : normal));
@@ -43,7 +62,8 @@ const PAPER_SHAPE = `
 
 const PAPER_COLOR = `
   uniform sampler2D uMap;
-  uniform vec4 uCell, uCrop;
+  uniform vec4 uCrop;
+  uniform vec4 uShade; // the roll above this sheet: direction, place and darkness of its shadow
   uniform vec2 uSize;
   uniform float uRead, uYellow, uGlow, uOpacity, uLit, uSteps;
   uniform vec3 uStrip, uAlong;
@@ -51,7 +71,7 @@ const PAPER_COLOR = `
   uniform vec4 uMarks[${MARKS}];
   uniform vec3 uMarked[${MARKS}]; // how much ink, how high the heading floats, how much of it is cut out
   uniform int uCount;
-  varying vec2 vUv;
+  varying vec2 vUv, vFlat;
   varying vec3 vWorld, vNormal, vSide;
   varying float vY, vHigh;
   const vec3 INK = vec3(1.0, 0.83, 0.2);
@@ -62,8 +82,7 @@ const PAPER_COLOR = `
   }
   void main() {
     vec2 at = uCrop.xy + vec2(vUv.x, 1.0 - vUv.y) * uCrop.zw;
-    vec2 cell = uCell.xy + at * uCell.zw;
-    vec3 paper = texture2D(uMap, cell).rgb;
+    vec3 paper = texture2D(uMap, at).rgb;
     if (abs(vSide.z) < 0.5) {
       float step_ = vHigh * uSteps; // the sides show one layer for each difference
       paper = vec3(0.84 - 0.62 * smoothstep(0.045, 0.02, abs(step_ - floor(step_ + 0.5))) * step(0.5, step_) * step(step_, uSteps - 0.5));
@@ -72,6 +91,8 @@ const PAPER_COLOR = `
     float shadow = 0.0;
     float ink = uYellow;
     float gone = 0.0;
+    if (uShade.w > 0.0) shadow = uShade.w * exp(-max(dot(vFlat, uShade.xy) - uShade.z, 0.0) * 1.3);
+    if (!gl_FrontFacing) paper = mix(vec3(0.93, 0.91, 0.86), paper, 0.1); // the back is blank, the print shines through a little
     for (int i = 0; i < ${MARKS}; i++) {
       if (i >= uCount) break;
       float lift = uMarked[i].y;
@@ -88,8 +109,8 @@ const PAPER_COLOR = `
     float facing = 0.62 + 0.38 * abs(dot(normalize(vNormal), normalize(vec3(-0.35, 0.5, 0.8))));
     float seen = mix(0.085, 1.0, smoothstep(uRead - 0.15, uRead + 0.5, vY));
     vec3 light = facing * seen * uLit * vec3(0.95, 0.97, 1.0) * (1.0 - shadow) + strip * vec3(1.0, 0.92, 0.76) * (1.0 - 0.6 * shadow);
-    vec3 color = paper * min(light, vec3(1.08, 1.05, 0.98)) + paper * uGlow * vec3(1.0, 0.8, 0.3) * 0.5; // more light would burn the letters away
-    gl_FragColor = vec4(min(color, vec3(1.0)), uOpacity);
+    vec3 color = paper * min(light, vec3(1.02, 0.985, 0.98)) + paper * uGlow * vec3(1.0, 0.98, 0.9) * 0.5; // more light would burn the letters away
+    gl_FragColor = vec4(color / max(1.0, max(color.r, max(color.g, color.b))), uOpacity); // the same yellow and white as in the outline
   }`;
 
 const GLOW_SHAPE = `
@@ -121,16 +142,17 @@ const HALO_COLOR = `
     gl_FragColor = vec4(vec3(1.0, 0.94, 0.8) * light, min(1.0, light * 0.6));
   }`;
 
-const sheetForm = new PlaneGeometry(1, 1, 20, 28);
+const sheetForm = new PlaneGeometry(1, 1, 24, 72); // fine enough to roll up
 const stripForm = new PlaneGeometry(1, 1, 28, 1);
 const blockForm = new BoxGeometry(1, 1, 1).translate(0, 0, 0.5);
 const flatForm = new PlaneGeometry(1, 1);
 
 export class Desk {
-  /** `place` is the element that keeps room for the sheet, `still` shows everything without motion. */
-  constructor(canvas, place, still) {
+  /** `place` is the element that keeps room for the sheet, `still` shows everything without motion, `text` stands above the lying sheet on a phone. */
+  constructor(canvas, place, still, text) {
     this.canvas = canvas;
     this.place = place;
+    this.text = text;
     this.still = still;
     this.renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "high-performance" });
     if (this.isSoftware()) this.still = true;
@@ -146,6 +168,7 @@ export class Desk {
     this.spare = []; // pieces of paper that can be used again
     this.tweens = new Set();
     this.flights = new Set();
+    this.leaving = new Set(); // sheets and strips on their way out. They get there, whatever comes next
     this.raised = []; // the headings that float above the resting sheet
     this.blocks = []; // the lines of the relief
     this.relief = 0;
@@ -159,7 +182,7 @@ export class Desk {
     this.build();
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
-    new ResizeObserver(() => this.wake()).observe(place);
+    new ResizeObserver(() => { this.room = null; this.wake(); }).observe(place);
     document.addEventListener("visibilitychange", () => this.wake());
     new IntersectionObserver(([entry]) => {
       this.visible = entry.isIntersecting;
@@ -176,6 +199,8 @@ export class Desk {
 
   /** True if this computer draws the scene fast enough for motion. The time between frames would not tell: a busy browser delays single ones. */
   isFast() {
+    const strips = Array.from({ length: 14 }, () => this.paper(stripForm, null)); // for the headings, so that they are ready when the first one rises
+    this.scene.add(...strips);
     const gl = this.renderer.getContext();
     const times = [0, 1, 2, 3].map(() => {
       const start = performance.now();
@@ -183,6 +208,7 @@ export class Desk {
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); // waits until the drawing is done
       return performance.now() - start;
     });
+    for (const strip of strips) this.drop(strip);
     return Math.min(...times.slice(1)) < 80; // the first one builds the shaders
   }
 
@@ -220,9 +246,9 @@ export class Desk {
       used.scale.setScalar(1);
       used.renderOrder = 0;
       used.visible = true;
-      used.tell({ uMap: picture?.texture ?? null, uCurl: 0, uWave: 0, uRead: -99, uYellow: 0, uGlow: 0, uOpacity: 1, uLit: 1.02, uSteps: 1, uCount: 0 });
-      const { uCell, uCrop, uSize } = used.material.uniforms;
-      uCell.value.set(...(picture?.cell ?? [0, 0, 1, 1]));
+      used.tell({ uMap: picture, uWave: 0, uRead: -99, uYellow: 0, uGlow: 0, uOpacity: 1, uLit: 1.02, uSteps: 1, uCount: 0 });
+      const { uCrop, uSize, uFold, uShade } = used.material.uniforms;
+      uFold.value.w = uShade.value.w = 0;
       uCrop.value.set(...crop);
       uSize.value.set(this.size[0] * crop[2], this.size[1] * crop[3]);
       return used;
@@ -230,11 +256,11 @@ export class Desk {
     const material = new ShaderMaterial({
       uniforms: {
         ...this.light,
-        uMap: { value: picture?.texture ?? null },
-        uCell: { value: new Vector4(...(picture?.cell ?? [0, 0, 1, 1])) },
+        uMap: { value: picture },
+        uFold: { value: new Vector4(0, 0, 0, 0) }, uBend: { value: 0 }, uShade: { value: new Vector4(0, 0, 0, 0) },
         uCrop: { value: new Vector4(...crop) },
         uSize: { value: new Vector2(this.size[0] * crop[2], this.size[1] * crop[3]) },
-        uCurl: { value: 0 }, uWave: { value: 0 }, uRead: { value: -99 }, uYellow: { value: 0 },
+        uWave: { value: 0 }, uRead: { value: -99 }, uYellow: { value: 0 },
         uGlow: { value: 0 }, uOpacity: { value: 1 }, uLit: { value: 1.02 }, uSteps: { value: 1 }, uCount: { value: 0 },
         uMarks: { value: Array.from({ length: MARKS }, () => new Vector4()) },
         uMarked: { value: Array.from({ length: MARKS }, () => new Vector3()) },
@@ -252,21 +278,14 @@ export class Desk {
     return mesh;
   }
 
-  /** Make a picture usable for paper(). Keeps the pages of one large picture in one texture. */
-  picture({ source, cell = [0, 0, 1, 1] }) {
-    this.textures ??= new WeakMap();
-    let texture = this.textures.get(source);
-    if (!texture) {
-      texture = new CanvasTexture(source);
-      texture.flipY = false; // the shader counts from the top, and a bitmap can only be used as it is
-      const alone = cell[2] === 1;
-      texture.generateMipmaps = alone;
-      texture.minFilter = alone ? LinearMipmapLinearFilter : LinearFilter;
-      texture.anisotropy = alone ? 8 : 1;
-      this.textures.set(source, texture);
-      this.renderer.initTexture(texture);
-    }
-    return { texture, cell };
+  /** Make a picture usable for paper(). This sends it to the graphics card. */
+  picture({ source }) {
+    const texture = new CanvasTexture(source);
+    texture.flipY = false; // the shader counts from the top, and a bitmap can only be used as it is
+    texture.minFilter = LinearMipmapLinearFilter;
+    texture.anisotropy = 8;
+    this.renderer.initTexture(texture);
+    return texture;
   }
 
   resize() {
@@ -276,39 +295,54 @@ export class Desk {
     this.sharpness(this.detail);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.room = null;
     this.wake();
+  }
+
+  /** Where the sheet has its place on the canvas. Reading the layout costs time, so it is read four times a second and not for each picture. */
+  measure() {
+    const now = performance.now();
+    if (this.room && now - this.room.at < 250) return this.room;
+    const view = this.canvas.getBoundingClientRect();
+    const box = this.place.getBoundingClientRect();
+    this.room = { at: now, view, left: box.left - view.left, top: box.top - view.top, width: box.width, height: box.height, text: this.text.offsetTop + this.text.offsetHeight };
+    return this.room;
   }
 
   // Time
 
+  /** Draw again. During a picture this only asks for the next one: a second loop beside the first would draw everything twice. */
   wake() {
+    this.isAwake = true;
     if (this.frame || !this.visible || document.hidden) return;
     this.last = performance.now();
     this.frame = requestAnimationFrame((now) => this.tick(now));
   }
 
   tick(now) {
-    this.frame = null;
-    if (!this.visible) return;
-    if (now - this.last < 7) { // 120 pictures in a second are enough, also on faster screens
-      this.frame = requestAnimationFrame((next) => this.tick(next));
+    this.isAwake = false;
+    if (!this.visible) {
+      this.frame = null;
       return;
     }
-    const passed = Math.min(0.1, Math.max(0.001, (now - this.last) / 1000));
+    const gap = Math.max(0, now - this.last) / 1000;
+    const isCovered = gap > 0.5 && this.gap > 0.5; // such a window gets one picture a second
+    const passed = Math.min(gap, isCovered ? 1 : 0.1); // after a pause everything goes on where it was
+    this.gap = gap;
     this.last = now;
     this.slowDown(passed);
     this.sharpness(this.detail);
     this.light.uTime.value = (now / 1000) % 1000;
+    for (const leave of this.leaving) leave(passed);
     for (const tween of this.tweens) tween(passed);
     const moving = this.pose(passed);
     this.shine();
-    const view = this.flights.size ? this.canvas.getBoundingClientRect() : null;
-    for (const flight of this.flights) this.fly(flight, passed, view);
+    for (const flight of this.flights) this.fly(flight, passed);
     this.renderer.render(this.scene, this.camera);
     for (const flight of this.flights) if (flight.arrived) this.land(flight); // only now, so that the layout is read once
-    if (moving || this.tweens.size || this.flights.size) {
-      this.frame = requestAnimationFrame((next) => this.tick(next));
-    } else if (this.detail < 1) { // the picture that stays is a sharp one
+    const goesOn = moving || this.isAwake || this.tweens.size || this.flights.size || this.leaving.size;
+    this.frame = goesOn ? requestAnimationFrame((next) => this.tick(next)) : null;
+    if (!goesOn && this.detail < 1) { // the picture that stays is a sharp one
       this.sharpness(1);
       this.renderer.render(this.scene, this.camera);
     }
@@ -348,25 +382,21 @@ export class Desk {
     });
   }
 
-  wait(seconds) {
-    return this.tween(seconds, () => {}, same);
-  }
-
   // Place
 
   /** Where the sheet lies: middle and height on the screen, and its turn. */
   target() {
-    const view = this.canvas.getBoundingClientRect();
-    const box = this.place.getBoundingClientRect();
+    const { view, text, ...box } = this.measure();
     const height = Math.min(box.height, (0.94 * box.width * this.size[1]) / this.size[0]); // it is wider in front
     const rest = {
-      x: box.left - view.left + box.width / 2, y: box.top - view.top + box.height / 2, height,
+      x: box.left + box.width / 2, y: box.top + box.height / 2, height,
       turnX: -0.42, turnY: 0.2, turnZ: 0.07,
     };
-    const lying = {
-      x: view.width * (view.width >= WIDE ? 0.7 : 0.54), y: view.height * (view.width >= WIDE ? 0.56 : 0.71),
-      height: view.width >= WIDE ? Math.min(view.height * 0.86, view.width * 0.56) : view.width * 1.05, turnX: -0.88, turnY: 0, turnZ: -0.46,
-    };
+    const turned = { turnX: -0.88, turnY: 0, turnZ: -0.46 };
+    const free = view.height - text;
+    const lying = view.width >= WIDE
+      ? { x: view.width * 0.7, y: view.height * 0.56, height: Math.min(view.height * 0.86, view.width * 0.56), ...turned }
+      : { x: view.width * 0.54, y: text + free * 0.5, height: Math.min(view.width * 1.05, Math.max(free, 200)), ...turned };
     const share = swing(clamp(this.relief / 0.6));
     return Object.fromEntries(Object.keys(rest).map((key) => [key, mix(rest[key], lying[key], share)]));
   }
@@ -378,7 +408,7 @@ export class Desk {
     this.tilt.y += (wanted.y - this.tilt.y) * follow;
     this.zoom.now += (this.zoom.to - this.zoom.now) * (this.still ? 1 : follow);
     const { now: near } = this.zoom;
-    const { clientWidth: width, clientHeight: height } = this.canvas;
+    const { width, height } = this.measure().view;
     const unit = VIEW / height;
     const to = this.target();
     const group = this.group;
@@ -392,7 +422,8 @@ export class Desk {
     const loose = 1 - near * 0.9;
     group.rotation.set((to.turnX + this.tilt.y * 0.12) * loose, (to.turnY + this.tilt.x * 0.2) * loose, to.turnZ * loose);
     group.updateMatrixWorld();
-    const depth = this.leaves * LEAF;
+    this.deep = mix(this.deep ?? this.leaves, this.leaves, follow); // a stack that is put back grows
+    const depth = this.deep * LEAF;
     this.stack.position.z = -depth - 0.012;
     this.stack.scale.set(1, 1, Math.max(0.001, depth));
     this.floor.position.z = -depth - 0.03;
@@ -410,8 +441,7 @@ export class Desk {
   }
 
   /** Middle and size of a box, given in points from the top left corner of the page. */
-  onSheet([left, top, right, bottom]) {
-    const [width, height] = this.size;
+  onSheet([left, top, right, bottom], [width, height] = this.size) {
     return {
       x: (left + right) / 200 - width / 2, y: height / 2 - (top + bottom) / 200, width: (right - left) / 100, height: (bottom - top) / 100,
       crop: [left / 100 / width, top / 100 / height, (right - left) / 100 / width, (bottom - top) / 100 / height],
@@ -420,24 +450,23 @@ export class Desk {
 
   // Sheets
 
-  /** Put a page on the stack. Its headings are marked at once, or only when the light has passed. */
-  lay(page, picture, { read = true, marked = true } = {}) {
+  /** Put a page on the stack, bright or still in the dark. Returns the sheet that lay there. */
+  lay(page, picture, read = true) {
     if (page.size) this.size = page.size;
+    const before = this.sheet;
     this.page = page;
     this.shownPicture = picture;
-    const { width, height } = { width: this.size[0], height: this.size[1] };
-    this.floor.visible = this.sheet.visible = this.stack.visible = true;
-    this.sheet.position.set(0, 0, 0);
-    this.sheet.rotation.set(0, 0, 0);
-    this.sheet.tell({ uMap: picture.texture, uRead: read ? -99 : 99, uCurl: 0, uOpacity: 1 });
-    this.sheet.material.uniforms.uCell.value.set(...picture.cell);
-    this.sheet.material.uniforms.uSize.value.set(width, height);
+    const [width, height] = this.size;
+    this.sheet = this.paper(sheetForm, picture);
+    this.group.add(this.sheet);
+    this.floor.visible = this.stack.visible = true;
+    this.sheet.tell({ uRead: read ? -99 : 99 });
     this.stack.material.uniforms.uSize.value.set(width, height);
-    this.stack.material.uniforms.uMap.value = picture.texture;
-    this.stack.material.uniforms.uLit.value = 0.55;
+    this.stack.tell({ uMap: picture, uLit: 0.55 });
     this.floor.material.uniforms.uSheet.value.set(width, height);
-    this.mark(this.sheet, page, marked ? 1 : 0);
+    this.mark(this.sheet, page, 0);
     this.wake();
+    return before;
   }
 
   mark(sheet, page, ink) {
@@ -450,23 +479,51 @@ export class Desk {
     });
   }
 
-  /** Take the sheet away upwards. A copy of it flies, so that the next one can lie down at once. */
-  async lift(seconds) {
-    const leaving = this.paper(sheetForm, { texture: this.sheet.material.uniforms.uMap.value, cell: this.sheet.material.uniforms.uCell.value.toArray() });
-    this.sheet.material.uniforms.uMarks.value.forEach((mark, index) => leaving.material.uniforms.uMarks.value[index].copy(mark));
-    this.sheet.material.uniforms.uMarked.value.forEach((mark, index) => leaving.material.uniforms.uMarked.value[index].set(mark.x, 0, mark.z));
-    leaving.material.uniforms.uCount.value = this.sheet.material.uniforms.uCount.value;
-    this.group.add(leaving);
-    this.leaving ??= new Set();
-    this.leaving.add(leaving);
-    const side = Math.random() * 0.2 - 0.04; // rather to the left, the outline is on the right
-    await this.tween(seconds, (share) => {
-      leaving.position.set(-side * 8 * share, 13.5 * share, 0.03 + 3.4 * Math.sin(share * 2.2));
-      leaving.rotation.set(0.5 * share, 0, side * share);
-      leaving.tell({ uCurl: 0.9 * Math.sin(Math.PI * Math.min(1, share * 1.3)) });
-    }, (share) => share * share * (1.6 - 0.6 * share));
-    this.drop(leaving);
-    this.leaving.delete(leaving);
+  /** Roll a sheet up from its lower right corner. 0: it lies flat. 1: it has left over the upper edge. `under` is the sheet below it. */
+  roll(sheet, share, under) {
+    const { uSize, uFold, uBend } = sheet.material.uniforms;
+    const { x: width, y: height } = uSize.value;
+    const gone = share * share * (2 - share);
+    const aside = mix(...SLANT, settle(gone));
+    const along = -Math.sqrt(1 - aside * aside);
+    const reach = (width * Math.abs(aside) - height * along) / 2; // from the middle to the corner that rises first
+    const radius = mix(0.6, 1.4, gone);
+    const fold = mix(reach + 0.05, -reach - 3.2, gone);
+    uFold.value.set(aside, along, fold, radius);
+    uBend.value = Math.PI * settle(clamp(share / 0.45));
+    sheet.position.z = 0.02 + share * 0.05;
+    under.material.uniforms.uShade.value.set(aside, along, fold + radius, 0.62 * clamp(share * 6) * clamp((1 - share) * 4));
+    return { aside, along, edge: fold + radius };
+  }
+
+  /** Let the sheet that lay there before leave. Returns how far it is. */
+  turnAway(sheet, time = 0) {
+    const leaf = { under: this.sheet };
+    const turn = (share) => Object.assign(leaf, this.roll(sheet, share, leaf.under), { share });
+    turn(clamp(time / TURN));
+    this.leave(sheet, TURN, turn, time);
+    return leaf;
+  }
+
+  /** Call `step` with a share from 0 to 1 until the piece of paper is gone. */
+  leave(mesh, seconds, step, time = 0) {
+    const leave = (passed) => {
+      time += passed;
+      const share = clamp(time / seconds);
+      step(share);
+      if (share < 1) return;
+      this.leaving.delete(leave);
+      this.drop(mesh);
+    };
+    this.leaving.add(leave);
+    this.wake();
+  }
+
+  /** Let a strip vanish where it is. */
+  fade(mesh) {
+    const { uOpacity } = mesh.material.uniforms;
+    const before = uOpacity.value;
+    this.leave(mesh, 0.25, (share) => { uOpacity.value = before * (1 - share); });
   }
 
   drop(mesh) {
@@ -477,29 +534,24 @@ export class Desk {
   clear() {
     this.run++;
     this.tweens.clear();
-    for (const flight of this.flights) this.drop(flight.mesh);
+    for (const { mesh } of [...this.flights, ...this.raised]) this.fade(mesh);
     this.flights.clear();
-    for (const sheet of this.leaving ?? []) this.drop(sheet);
-    this.leaving?.clear();
-    this.lower();
-  }
-
-  lower() {
-    for (const { mesh } of this.raised) this.drop(mesh);
     this.raised = [];
   }
 
   // Headings
 
-  /** Cut a heading out of the page and send it to `landing()`, a box on the screen. */
-  release(heading, order, { landing, landed }, haste) {
-    const place = this.onSheet(heading.box);
-    const mesh = this.paper(stripForm, this.shownPicture, place.crop);
+  /** Cut a heading out of the page on `sheet` and send it to `landing()`, a box on the canvas. */
+  release({ heading, order, sheet, picture, size }, { landing, landed, travel = TRAVEL }) {
+    const place = this.onSheet(heading.box, size);
+    const mesh = this.paper(stripForm, picture, place.crop);
+    mesh.material.uniforms.uSize.value.set(place.width, place.height);
     mesh.tell({ uYellow: 1, uGlow: 1 });
     mesh.renderOrder = 2;
     this.scene.add(mesh);
-    if (order < MARKS) this.sheet.material.uniforms.uMarked.value[order].z = 1;
-    this.flights.add({ mesh, place, order, sheet: this.page, landing, landed, time: 0, rise: mix(0.5, 0.16, haste), travel: mix(0.95, 0.6, haste) });
+    const mark = order < MARKS ? sheet.material.uniforms.uMarked.value[order] : null;
+    if (mark) mark.z = 1;
+    this.flights.add({ mesh, place, mark, landing, landed, travel, time: 0 });
     this.wake();
   }
 
@@ -509,108 +561,167 @@ export class Desk {
     flight.landed();
   }
 
-  fly(flight, passed, view) {
-    const { mesh, place, rise, travel } = flight;
+  /** Up from the page, then on a long even curve to the entry in the outline. */
+  fly(flight, passed) {
+    const { mesh, place, mark, travel } = flight;
     flight.time += passed;
-    const up = settle(clamp(flight.time / rise));
-    const away = clamp((flight.time - rise) / travel);
-    const share = swing(away);
-    const from = new Vector3(place.x, place.y, 0.03 + up * 1.15).applyMatrix4(this.group.matrixWorld);
+    const up = calm(clamp(flight.time / RISE));
+    const away = clamp((flight.time - 0.5 * RISE) / travel); // it starts to travel while it still rises, so it never stands still
+    const share = calm(away);
+    const { from, first, last, to, flat } = this.path ??= { from: new Vector3(), first: new Vector3(), last: new Vector3(), to: new Vector3(), flat: new Quaternion() };
+    from.set(place.x, place.y, 0.03 + up * 1.1).applyMatrix4(this.group.matrixWorld);
     const size = this.group.scale.x;
-    if (this.page === flight.sheet && flight.order < MARKS) this.sheet.material.uniforms.uMarked.value[flight.order].y = up * (1 - away);
-    const box = away > 0 ? flight.landing() : null;
-    if (box) {
+    if (mark) mark.y = up * (1 - away);
+    mesh.position.copy(from);
+    mesh.quaternion.copy(this.group.quaternion);
+    if (away > 0) {
+      const box = flight.landing();
+      const { view } = this.measure();
       const depth = 3;
       const unit = (VIEW / view.height) * ((EYE - depth) / EYE);
       const small = Math.min((box.width * unit) / place.width, (box.height * unit) / place.height);
-      const width = place.width * small;
-      const to = new Vector3(
-        (box.left - view.left - view.width / 2) * unit + width / 2,
-        (view.height / 2 - (box.top - view.top) - box.height / 2) * unit,
-        depth,
-      );
-      const over = new Vector3().lerpVectors(from, to, 0.42).add(new Vector3(0, 0.9, 4.2));
-      const first = new Vector3().lerpVectors(from, over, share);
-      mesh.position.lerpVectors(first, new Vector3().lerpVectors(over, to, share), share);
-      mesh.quaternion.slerpQuaternions(this.group.quaternion, new Quaternion(), settle(share));
+      to.set((box.left - view.width / 2) * unit + (place.width * small) / 2, (view.height / 2 - box.top - box.height / 2) * unit, depth);
+      first.set(0.3, 0.7, 1.9).add(from);
+      const isBeside = view.width >= WIDE; // or the outline is below the sheet
+      last.set(isBeside ? -3.2 : 0, isBeside ? 0.5 : 2, 0.9).add(to);
+      const [a, b, c, d] = [(1 - share) ** 3, 3 * share * (1 - share) ** 2, 3 * share * share * (1 - share), share ** 3];
+      mesh.position.multiplyScalar(a).addScaledVector(first, b).addScaledVector(last, c).addScaledVector(to, d);
+      const along = isBeside ? "y" : "x"; // soon in line with its entry. Beside the sheet, it crosses no other one like that
+      mesh.position[along] = mix(mesh.position[along], to[along], calm(clamp((share - 0.12) / 0.45)));
+      mesh.quaternion.slerp(flat, share);
       mesh.scale.setScalar(mix(size, small, share));
     } else {
-      mesh.position.copy(from);
-      mesh.quaternion.copy(this.group.quaternion);
       mesh.scale.setScalar(size);
     }
-    mesh.tell({ uWave: Math.sin(Math.PI * share) * 0.9, uGlow: mix(1, 0.7, share), uOpacity: 1 - clamp((away - 0.93) / 0.07) });
+    const { uWave, uGlow, uOpacity } = mesh.material.uniforms;
+    uWave.value = Math.sin(Math.PI * share) * 0.35;
+    uGlow.value = mix(1, 0.7, share);
+    uOpacity.value = 1 - clamp((away - 0.95) / 0.05);
     flight.arrived = away === 1;
   }
 
-  /** Read a document: one sheet slowly, the others faster and faster. */
-  async play({ pages, opening, picture, landing, landed, turned }) {
+  /** Read a document from the front: the light goes over the first page, then one sheet after the other rolls away, all at the same pace. */
+  async play({ pages, picture, landing, released, landed, turned }) {
     this.clear();
-    const { run } = this;
-    const others = pages.filter((page) => page !== opening);
-    const goal = (heading) => ({ landing: () => landing(heading), landed: () => landed(heading) });
-    this.leaves = pages.length;
-    this.lay(opening, this.picture(await picture(opening.number)), { read: false, marked: false });
+    const { run, stripAt } = this;
+    const opening = await picture(pages[0].number, true);
     if (run !== this.run) return false;
-    this.pose(1);
-    this.stripAt.power = 1;
+    const pictures = [this.picture(opening)];
+    this.leaves = pages.length;
+    const isCovered = this.replace(pages[0], pictures[0], false);
+    this.pose(0);
+    stripAt.power = 1;
     this.shine();
     this.fast ??= this.isFast();
-    this.stripAt.power = 0;
+    stripAt.power = 0;
     if (!this.fast) {
       this.still = true;
       return true;
     }
-    turned(opening.number);
+    turned(pages[0].number);
 
-    let coming = others.length ? picture(others[0].number) : null;
-    const { stripAt } = this;
-    const [, height] = this.size;
-    const waiting = opening.headings.map((heading, order) => ({ heading, order, y: this.onSheet(heading.box).y }));
-    this.tween(0.3, (share) => { stripAt.power = share * 1.15; });
-    await this.tween(2, (share) => {
-      stripAt.y = mix(height / 2 + 0.6, -height / 2 - 0.4, share);
-      this.sheet.tell({ uRead: stripAt.y });
-      while (waiting.length && waiting[0].y > stripAt.y) {
-        const { heading, order } = waiting.shift();
-        this.release(heading, order, goal(heading), 0);
+    // Pictures are asked for in order, a few pages ahead. Each one goes to the graphics card in a picture of its own, see `step`.
+    const arrived = [];
+    let asked = 1;
+    const ask = (until) => {
+      for (; asked < Math.min(until, pages.length); asked++) {
+        const index = asked;
+        picture(pages[index].number).catch(() => null).then((ready) => arrived.push([index, ready]));
       }
-    }, (share) => mix(share, swing(share), 0.35));
-    this.sheet.tell({ uRead: -99 });
-    await this.wait(0.55);
+    };
+    ask(AHEAD);
 
-    // The light stays where it is now and the pages run through it. A light that jumps this fast would flash.
-    this.tween(0.8, (share) => { stripAt.y = mix(-height / 2 - 0.4, 0.4, share); }, swing);
-    for (const [index, page] of others.entries()) {
-      const ready = this.picture(await coming);
-      if (run !== this.run) return false;
-      coming = others[index + 1] && picture(others[index + 1].number);
-      const haste = clamp(Math.min(index / 9, (others.length - 1 - index) / 4));
-      this.lift(mix(0.95, 0.5, haste));
-      this.leaves = others.length - index;
-      this.lay(page, ready, { marked: false });
-      turned(page.number);
-      page.headings.forEach((heading, order) => this.release(heading, order, goal(heading), haste));
-      await this.wait(mix(0.55, 0.115, haste));
+    const [, height] = this.size;
+    const { empty } = this;
+    const waiting = []; // headings whose page has not been uncovered yet
+    const leaves = [];
+    let top = 0; // the page that lies there
+    let time = isCovered ? -0.7 * TURN : 0; // stands still while a picture is missing
+    let clock = 0;
+    let free = 0; // when the next heading can land
+    const expect = (page, sheet, from) => page.headings.forEach((heading, order) => {
+      free = Math.max(free + LANDING, clock + from + 0.5 * RISE + TRAVEL);
+      waiting.push({ heading, order, sheet, picture: this.shownPicture, size: this.size, place: this.onSheet(heading.box), lands: free });
+    });
+    const release = (one) => {
+      waiting.splice(waiting.indexOf(one), 1);
+      released(one.heading);
+      this.release(one, {
+        landing: () => landing(one.heading), landed: () => landed(one.heading), travel: Math.max(0.9, one.lands - clock - 0.5 * RISE),
+      });
+    };
+    expect(pages[0], this.sheet, 0.1 - time);
+
+    return new Promise((resolve) => {
+      const step = (passed) => {
+        clock += passed;
+        const due = READ + top * PACE;
+        if (arrived.length) {
+          const [index, ready] = arrived.shift();
+          pictures[index] = ready ? this.picture(ready) : empty;
+          ready?.source.close(); // the graphics card has it. Fifty of them would make the browser stop and clean up
+        }
+        if (top === pages.length - 1 || time + passed < due || pictures[top + 1]) time += passed;
+
+        const reading = clamp(time / READ);
+        if (top === 0) {
+          stripAt.y = mix(height / 2 + 0.6, -height / 2 - 0.5, mix(reading, calm(reading), 0.5));
+          stripAt.power = 1.15 * clamp(time / 0.25);
+          this.sheet.tell({ uRead: reading < 1 ? stripAt.y : -99 });
+          for (const one of [...waiting]) if (one.place.y > stripAt.y) release(one);
+        } else { // the light waits above, where the sheets roll up to it
+          const back = calm(clamp((time - READ) / 1.1));
+          stripAt.y = mix(-height / 2 - 0.5, height / 2 + 0.2, back);
+          stripAt.z = mix(1.1, 3.4, clamp(back * 2));
+        }
+
+        while (top < pages.length - 1 && time >= READ + top * PACE && pictures[top + 1]) {
+          const late = time - READ - top * PACE;
+          top++;
+          const leaf = this.lay(pages[top], pictures[top]);
+          this.leaves = pages.length - top;
+          leaves.push(this.turnAway(leaf, late));
+          expect(pages[top], this.sheet, 0.72 * TURN);
+          ask(top + AHEAD + 1);
+          turned(pages[top].number);
+          const old = pictures[top - 8];
+          if (old && old !== empty) old.dispose(); // its headings have landed
+        }
+        for (const { under, share, aside, along, edge } of leaves) {
+          for (const one of [...waiting]) {
+            if (one.sheet === under && (share === 1 || one.place.x * aside - (one.place.width / 2) * Math.abs(aside) + one.place.y * along > edge)) release(one);
+          }
+        }
+        while (leaves[0]?.share === 1) leaves.shift();
+        if (top === pages.length - 1 && !leaves.length && !waiting.length && !this.flights.size) {
+          this.tweens.delete(step);
+          resolve(true);
+        }
+      };
+      this.tweens.add(step);
+      this.wake();
+    });
+  }
+
+  /** A blank sheet. */
+  get empty() {
+    if (!this.blank) {
+      const source = document.createElement("canvas");
+      source.width = source.height = 4;
+      const context = source.getContext("2d");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, 4, 4);
+      this.blank = this.picture({ source });
     }
-    await this.wait(0.9);
-    this.tween(1.4, (share) => { stripAt.power = mix(1.15, 0.3, share); stripAt.y = mix(0.4, height / 2 + 0.7, share); }, swing);
-    return run === this.run;
+    return this.blank;
   }
 
   /** A document is being read: the light goes up and down an empty sheet until the next scene. */
   async search() {
     this.clear();
-    if (this.sheet.visible && !this.still) this.lift(0.7);
-    if (!this.empty) {
-      this.empty = document.createElement("canvas");
-      this.empty.width = this.empty.height = 4;
-      const context = this.empty.getContext("2d");
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, 4, 4);
-    }
     this.leaves = 1;
-    this.lay({ headings: [], size: this.size }, this.picture({ source: this.empty }));
+    this.replace({ headings: [], size: this.size }, this.empty);
+    this.stripAt.z = 1.1;
     const { run, stripAt } = this;
     const end = this.size[1] / 2 + 0.5;
     if (this.still) {
@@ -627,16 +738,24 @@ export class Desk {
     }
   }
 
+  /** Put a page there, and let the one before it leave if it is another one. Returns whether there was one. */
+  replace(page, picture, read = true) {
+    const isOther = this.page !== page && this.sheet.visible && !this.still;
+    const before = this.lay(page, picture, read);
+    if (isOther) this.turnAway(before);
+    else this.drop(before);
+    return isOther;
+  }
+
   /** Let a page rest on the desk, with its headings floating above it. */
-  async show(page, ready, { from = "top", leaves = 4 } = {}) {
+  async show(page, ready, { leaves = 4 } = {}) {
     this.clear();
     const { run } = this;
     const picture = this.picture(ready);
-    if (this.page && this.sheet.visible && !this.still && from) this.lift(0.7);
     this.leaves = leaves;
-    this.lay(page, picture, { marked: false });
-    this.stripAt.power = Math.max(this.stripAt.power, 0.3);
-    this.stripAt.y = this.size[1] / 2 + 0.7;
+    const covered = this.replace(page, picture) ? 0.6 * TURN : 0;
+    if (!this.still && this.stripAt.z > 1.1) this.tween(0.8, this.sink(), calm);
+    else this.stripAt = { y: this.size[1] / 2 + 0.7, z: 1.1, power: Math.max(this.stripAt.power, 0.3) };
     this.raised = page.headings.map((heading, order) => {
       const place = this.onSheet(heading.box);
       const mesh = this.paper(stripForm, picture, place.crop);
@@ -646,8 +765,19 @@ export class Desk {
       return { mesh, place, heading, order, now: 0 };
     });
     this.lifted = null;
-    await this.tween(this.still ? 0 : 0.8, (share) => this.float(share));
+    const seconds = covered + 0.8;
+    await this.tween(this.still ? 0 : seconds, (share) => {
+      const up = settle(clamp((share * seconds - covered) / 0.8));
+      for (const { mesh } of this.raised) mesh.material.uniforms.uOpacity.value = clamp(up * 8);
+      this.float(up);
+    }, same);
     return run === this.run;
+  }
+
+  /** The light goes back to its place above the resting sheet. */
+  sink() {
+    const { y, z, power } = this.stripAt;
+    return (share) => Object.assign(this.stripAt, { y: mix(y, this.size[1] / 2 + 0.7, share), z: mix(z, 1.1, share), power: mix(power, 0.3, share) });
   }
 
   /** Replace the picture of the resting page by a sharper one. */
@@ -655,8 +785,7 @@ export class Desk {
     const picture = this.picture(ready);
     this.shownPicture = picture;
     for (const mesh of [this.sheet, ...this.raised.map(({ mesh }) => mesh), ...this.blocks.map(({ mesh }) => mesh)]) {
-      mesh.tell({ uMap: picture.texture });
-      mesh.material.uniforms.uCell.value.set(...picture.cell);
+      mesh.tell({ uMap: picture });
     }
     this.wake();
   }
@@ -668,7 +797,7 @@ export class Desk {
       strip.mesh.position.z = 0.02 + height;
       strip.mesh.visible = this.relief < 0.17;
       strip.mesh.tell({ uGlow: strip.heading === this.lifted ? 0.5 : 0.12 });
-      if (strip.order < MARKS) this.sheet.material.uniforms.uMarked.value[strip.order].set(0, height, strip.mesh.visible ? 1 : 0);
+      if (strip.order < MARKS) this.sheet.material.uniforms.uMarked.value[strip.order].set(0, height, strip.mesh.visible && share > 0 ? 1 : 0);
     }
   }
 
@@ -704,6 +833,9 @@ export class Desk {
       this.group.add(mesh);
       return { mesh, place, line };
     });
+    const { relief } = this;
+    this.relief = null;
+    this.setRelief(relief); // somebody may have scrolled already
   }
 
   /** 0: the sheet rests. 1: it lies flat and its lines stand as high as they stand out. */

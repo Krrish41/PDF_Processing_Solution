@@ -44,12 +44,13 @@
             <div id="start">
               <p>Open a PDF without bookmarks and get its outline. It is read in this browser and not uploaded.</p>
               <p id="problem" class="problem" role="alert" hidden></p>
-              <form id="password-form" class="password" hidden>
+              <form id="password-form" class="password" novalidate hidden>
                 <label for="password">Password for <span id="locked-name"></span></label>
                 <div class="row">
-                  <input id="password" type="password" autocomplete="off" required>
+                  <input id="password" type="password" autocomplete="off" required aria-describedby="password-problem">
                   <button class="main">Open the PDF</button>
                 </div>
+                <p id="password-problem" class="problem"></p>
               </form>
               <div class="row choose">
                 <input id="file" type="file" accept="application/pdf,.pdf" class="unseen">

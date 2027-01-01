@@ -37,11 +37,12 @@ engine.then(
   (problem) => self.postMessage({ type: "failed", text: problem.message }),
 );
 
-function draw(browser, { page, width }) {
+async function draw(browser, { page, width }) {
   const drawn = browser.draw(page, width);
-  const [pixels, pixelWidth, pixelHeight, pointWidth, pointHeight] = drawn.toJs();
+  const [pixels, pixelWidth, pixelHeight] = drawn.toJs();
   drawn.destroy();
-  return { page, pixels, pixelWidth, pixelHeight, pointWidth, pointHeight };
+  const colors = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length);
+  return { source: await createImageBitmap(new ImageData(colors, pixelWidth, pixelHeight)) };
 }
 
 self.onmessage = async ({ data }) => {
@@ -54,8 +55,8 @@ self.onmessage = async ({ data }) => {
       answer.seconds = (performance.now() - started) / 1000;
       self.postMessage({ type: "answer", id: data.id, answer });
     } else {
-      const answer = draw(browser, data);
-      self.postMessage({ type: "answer", id: data.id, answer }, [answer.pixels.buffer]);
+      const answer = await draw(browser, data);
+      self.postMessage({ type: "answer", id: data.id, answer }, [answer.source]);
     }
   } catch (problem) {
     const text = String(problem.message).trim().split("\n").pop();
