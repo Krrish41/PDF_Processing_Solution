@@ -19,7 +19,7 @@ const PACE = 0.48; // from one page to the next
 const TURN = 0.86; // a sheet rolls up and leaves over the upper edge
 const RISE = 0.6; // a heading comes loose from its page
 const TRAVEL = 1.25; // and floats to the outline
-const LANDING = 0.09; // between two headings that arrive
+const LANDING = [0.09, 0.22]; // between two headings that arrive beside the sheet, and below it, where all of them take the same way
 const AHEAD = 8; // pages whose pictures are on the way before they are needed
 
 const clamp = (value) => Math.min(1, Math.max(0, value));
@@ -601,7 +601,7 @@ export class Desk {
   }
 
   /** Read a document from the front: the light goes over the first page, then one sheet after the other rolls away, all at the same pace. */
-  async play({ pages, picture, landing, released, landed, turned }) {
+  async play({ pages, picture, landing, coming, landed, turned }) {
     this.clear();
     const { run, stripAt } = this;
     const opening = await picture(pages[0].number, true);
@@ -633,19 +633,26 @@ export class Desk {
 
     const [, height] = this.size;
     const { empty } = this;
+    const isBelow = this.measure().view.width < WIDE; // the outline
     const waiting = []; // headings whose page has not been uncovered yet
     const leaves = [];
     let top = 0; // the page that lies there
     let time = isCovered ? -0.7 * TURN : 0; // stands still while a picture is missing
     let clock = 0;
     let free = 0; // when the next heading can land
-    const expect = (page, sheet, from) => page.headings.forEach((heading, order) => {
-      free = Math.max(free + LANDING, clock + from + 0.5 * RISE + TRAVEL);
-      waiting.push({ heading, order, sheet, picture: this.shownPicture, size: this.size, place: this.onSheet(heading.box), lands: free });
-    });
+    const expect = (page, sheet, from) => {
+      const headings = page.headings.map((heading, order) => ({ heading, order, sheet, picture: this.shownPicture, size: this.size, place: this.onSheet(heading.box) }));
+      if (isBelow && top) headings.reverse(); // a rolling sheet uncovers the lowest one first. If it also lands first, no other has to pass it
+      for (const one of headings) {
+        free = Math.max(free + LANDING[isBelow ? 1 : 0], clock + from + 0.5 * RISE + TRAVEL);
+        waiting.push({ ...one, lands: free });
+      }
+    };
     const release = (one) => {
       waiting.splice(waiting.indexOf(one), 1);
-      released(one.heading);
+      const early = isBelow ? one.lands - clock - 0.7 : 0; // the low outline there would be past the entry before its heading lands
+      if (early > 0) this.tween(early, () => {}).then(() => coming(one.heading));
+      else coming(one.heading);
       this.release(one, {
         landing: () => landing(one.heading), landed: () => landed(one.heading), travel: Math.max(0.9, one.lands - clock - 0.5 * RISE),
       });

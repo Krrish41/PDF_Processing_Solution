@@ -317,7 +317,7 @@ function measureOutline() {
 /** Let the outline scroll along with the headings that are on their way. */
 function followOutline(heading) {
   const job = current;
-  job.scrollTo = Math.max(0, Math.min(job.room.rest, heading.spot.top - job.room.height * 0.55));
+  job.scrollTo = Math.max(job.scrollTo, Math.min(job.room.rest, heading.spot.top - job.room.height * 0.55)); // never back: the lowest heading of a page comes first
   if (job.following) return;
   job.following = true;
   const list = element("outline");
@@ -356,7 +356,7 @@ async function open({ name, answer, picture, large, relief, lines }, play = true
   const headings = answer.json.outline.map(({ level, text, page }, index) => ({ level, text, number: page, box: answer.boxes[index] }));
   const pages = answer.sizes.map(([width, height], index) => ({ number: index + 1, size: [(width || 612) / 100, (height || 792) / 100], headings: [] }));
   for (const heading of headings) pages[heading.number - 1].headings.push(heading);
-  const job = { name, answer, picture, large, relief, lines, headings, pages, landed: 0, playing: false, page: null, scrolled: 0 };
+  const job = { name, answer, picture, large, relief, lines, headings, pages, landed: 0, playing: false, page: null, scrolled: 0, scrollTo: 0 };
   current = job;
   searching = false;
   listOutline(headings, answer.json.title);
@@ -374,7 +374,7 @@ async function open({ name, answer, picture, large, relief, lines }, play = true
       pages: shown,
       picture,
       landing: landingOf,
-      released: followOutline,
+      coming: followOutline,
       landed: land,
       turned: (number) => {
         if (!job.playing) return; // somebody scrolled, and the page for that is on its way

@@ -251,7 +251,7 @@ body[data-state="reading"] .turn { visibility: hidden; }
 .speed strong { font-weight: inherit; }
 .limits p + p { margin-top: 1rem; }
 .limits div { max-width: 36rem; }
-footer.bar { background: var(--paper); color: var(--ink-quiet); border-top: 1px solid #d8d0bf; }
+footer.bar { background: var(--paper); color: var(--ink-quiet); }
 footer.bar a:hover { color: var(--ink); }
 body:not([data-state="start"]) :is(.cases, .proof, .limits, footer) { display: none; }
 
